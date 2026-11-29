@@ -428,7 +428,7 @@ function imageOf(value: unknown) {
 function accountAvatar(value: unknown) {
   if (typeof value === 'string') return assetUrl(value)
   if (!isRecord(value)) return undefined
-  for (const key of ['avatar', 'avatar_url', 'avatar_icon', 'avatar_icon_url', 'avatar_side_icon', 'game_head_icon', 'head_icon', 'icon', 'icon_url', 'portrait', 'image', 'url']) {
+  for (const key of ['avatar', 'avatar_url', 'avatar_icon', 'avatar_icon_url', 'avatar_side_icon', 'game_head_icon', 'head_icon', 'cur_head_icon_url', 'icon', 'icon_url', 'portrait', 'image', 'url']) {
     const candidate = value[key]
     const result = assetUrl(candidate) || (isRecord(candidate) ? accountAvatar(candidate) : undefined)
     if (result) return result
@@ -1174,6 +1174,13 @@ export function createRecords(client: ReturnType<typeof createClient>, cache?: S
     if (index.error && !isRecord(index.data)) return index.error
     const data = isRecord(index.data) ? index.data : {}
     const role = isRecord(data.role) ? data.role : {}
+    // 新版 index 只给 stats 与头像，不再带 role：昵称与等级回落到 role/basicInfo。
+    let profileData: Record<string, unknown> = {}
+    if (game === 'sr' && !text(role.nickname) && !text(data.nickname)) {
+      const profile = await section('role/basicInfo')
+      profileData = isRecord(profile?.data) ? profile.data : {}
+    }
+    const profileRole = isRecord(profileData.role) ? profileData.role : {}
     const roleSection = game === 'gs'
       ? await section('character/list', undefined, { role_id: account.uid, server: account.region })
       : await section('avatar/basic')
@@ -1181,10 +1188,10 @@ export function createRecords(client: ReturnType<typeof createClient>, cache?: S
     const overview: AccountOverview = {
       game,
       uid: account.uid,
-      nickname: text(role.nickname) || text(data.nickname) || '未知',
-      avatar: accountAvatar(role) || accountAvatar(data),
-      level: text(role.level) || text(data.level),
-      server: account.region,
+      nickname: text(role.nickname) || text(data.nickname) || text(profileRole.nickname) || text(profileData.nickname) || '未知',
+      avatar: accountAvatar(role) || accountAvatar(data) || accountAvatar(profileRole) || accountAvatar(profileData) || accountAvatar({ icon: data.cur_head_icon_url }),
+      level: text(role.level) || text(data.level) || text(profileRole.level) || text(profileData.level),
+      server: text(profileData.region_name) || text(profileRole.region_name) || account.region,
       characters: characters.map(character => {
         const id = valueOf(character, ['id', 'avatar_id', 'character_id']) || '未知ID'
         return {

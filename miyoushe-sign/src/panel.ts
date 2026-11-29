@@ -313,13 +313,13 @@ export function createPanel(ctx: Context) {
       const reserve = recordValue(noteData, ['reserve_stamina']) || recordValue(noteData, ['backup_stamina']) || '0'
       const trainValue = noteData?.weekly_train_score || noteData?.current_train_score
       const train = trainValue && typeof trainValue === 'object' ? trainValue as Record<string, unknown> : undefined
-      const dailyCurrent = recordValue(train, ['current']) || recordValue(noteData, ['daily_train_score'])
-      const dailyMax = recordValue(train, ['max']) || recordValue(noteData, ['daily_train_score_max'])
+      const dailyCurrent = recordValue(train, ['current']) || recordValue(noteData, ['current_train_score', 'daily_train_score'])
+      const dailyMax = recordValue(train, ['max']) || recordValue(noteData, ['max_train_score', 'daily_train_score_max'])
       const weeklyCurrent = recordValue(noteData, ['weekly_cocoon_cnt', 'weekly_echo_count'])
-      const weeklyLimit = recordValue(noteData, ['weekly_cocoon_cnt_max', 'weekly_echo_limit']) || '3'
+      const weeklyLimit = recordValue(noteData, ['weekly_cocoon_limit', 'weekly_cocoon_cnt_max', 'weekly_echo_limit']) || '3'
       const weeklyMax = weeklyCurrent !== undefined ? weeklyLimit : undefined
-      const cycleCurrent = recordValue(noteData, ['rogue_score', 'weekly_rogue_score', 'cycle_score'])
-      const cycleMax = recordValue(noteData, ['rogue_score_max', 'weekly_rogue_score_max', 'cycle_score_max'])
+      const cycleCurrent = recordValue(noteData, ['current_rogue_score', 'period_score', 'rogue_tourn_weekly_cur', 'grid_fight_weekly_cur', 'rogue_score', 'weekly_rogue_score', 'cycle_score'])
+      const cycleMax = recordValue(noteData, ['max_rogue_score', 'period_max_score', 'rogue_tourn_weekly_max', 'grid_fight_weekly_max', 'rogue_score_max', 'weekly_rogue_score_max', 'cycle_score_max'])
       const value = (current: string | undefined, maximum?: string) => current ? `${current}${maximum ? `/${maximum}` : ''}` : '暂无数据'
       const daily = dailyCurrent ? `${dailyCurrent}${dailyMax ? `/${dailyMax}` : ''}` : '暂无数据'
       const weekly = weeklyCurrent ? `${weeklyCurrent}${weeklyMax ? `/${weeklyMax}` : ''}` : '暂无数据'

@@ -413,7 +413,7 @@ test('群聊星铁账号概览图片只保留已获取的数据且裁切到内�
     if (path.endsWith('/index')) return { retcode: 0, data: { role: { nickname: '星铁玩家', level: 70, game_head_icon: 'https://assets.example.test/player.png' } } }
     if (path.endsWith('/role/basicInfo')) return { retcode: 0, data: { region_name: '星穹列车' } }
     if (path.endsWith('/avatar/basic')) return { retcode: 0, data: { avatar_list: [{ id: 1001, name: '三月七' }, { id: 1002, name: '丹恒' }] } }
-    if (path.endsWith('/note')) return { retcode: 0, data: { current_stamina: 204, max_stamina: 300, reserve_stamina: 0, weekly_cocoon_cnt: 2 } }
+    if (path.endsWith('/note')) return { retcode: 0, data: { current_stamina: 204, max_stamina: 300, current_reserve_stamina: 0, weekly_cocoon_cnt: 2, weekly_cocoon_limit: 3, current_train_score: 400, max_train_score: 500, current_rogue_score: 18000, max_rogue_score: 18000 } }
     if (path.endsWith('/challenge')) return { retcode: 0, data: { max_floor: '混沌回忆·第12层', all_floor_detail: [{ name: '混沌回忆·第12层', star_num: 3, extra_star_num: 1 }] } }
     if (path.endsWith('/challenge_story')) return { retcode: 0, data: { max_floor: '虚构叙事·第4关', all_floor_detail: [{ name: '虚构叙事·第4关', star_num: 2, extra_star_num: 1, score: 10241 }] } }
     if (path.endsWith('/challenge_boss')) return { retcode: 0, data: { max_floor: '末日幻影·难度04', all_floor_detail: [{ name: '末日幻影·难度04', star_num: 3, extra_star_num: 1, score: 10241 }] } }
@@ -454,8 +454,11 @@ test('群聊星铁账号概览图片只保留已获取的数据且裁切到内�
       assert.match(output, /末日兽/)
       assert.match(output, /class="star-mark"/)
       assert.match(output, /三关合计/)
-      assert.doesNotMatch(output, /每日实训|周期积分|暂无数据/)
-      assert.doesNotMatch(output, /500\/500|18000\/18000/)
+      assert.match(output, /每日实训/)
+      assert.match(output, /400\/500/)
+      assert.match(output, /周期积分/)
+      assert.match(output, /18000\/18000/)
+      assert.doesNotMatch(output, /暂无数据/)
       assert.match(output, /width:800px/)
       assert.doesNotMatch(output, /body\{margin:0;padding:10px/)
     }
