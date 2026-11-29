@@ -267,6 +267,10 @@ test('v2 CK 换取保留完整认证字段并用于后续请求', async () => {
   const secret = 'stuid=123;stoken_v2=stoken-v2;ltoken_v2=ltoken-v2==;ltmid_v2=mid-v2;account_mid_v2=account-mid-v2;'
   const ctx = { http: async (url: string, options: any) => {
     calls.push({ url, options })
+    if (url.includes('/exchange')) {
+      assert.equal(options.headers.Cookie, secret)
+      return { status: 200, data: { retcode: -3005, message: '参数不合法' } }
+    }
     if (url.includes('getCookieAccountInfoBySToken')) {
       assert.equal(options.headers.Cookie, secret)
       return { status: 200, data: { retcode: 0, data: { cookie_token_v2: 'cookie-v2==' } } }
@@ -278,7 +282,7 @@ test('v2 CK 换取保留完整认证字段并用于后续请求', async () => {
   const cookie = await client.exchangeCookie(secret, '123')
   assert.equal(cookie, 'ltuid=123;account_mid_v2=account-mid-v2;cookie_token_v2=cookie-v2==;ltoken_v2=ltoken-v2==;ltmid_v2=mid-v2;')
   await client.record('https://api-takumi-record.mihoyo.com/game_record/app/hkrpg/api/index', cookie)
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 3)
   assert.ok(calls.every(call => !call.url.includes('stoken-v2') && !call.url.includes('cookie-v2')))
 })
 
@@ -287,6 +291,7 @@ test('传统 CK 响应仍保留 v2 LToken 与 mid 认证字段', async () => {
   const secret = 'stuid=123;stoken_v2=stoken-v2;ltoken_v2=ltoken-v2==;ltmid_v2=mid-v2;account_mid_v2=account-mid-v2;'
   const ctx = { http: async (url: string, options: any) => {
     calls.push({ url, options })
+    if (url.includes('/exchange')) return { status: 200, data: { retcode: 0, data: {} } }
     if (url.includes('getCookieAccountInfoBySToken')) return { status: 200, data: { retcode: 0, data: { cookie_token: 'cookie-value' } } }
     assert.equal(options.headers.Cookie, 'ltoken_v2=ltoken-v2==;ltmid_v2=mid-v2;account_mid_v2=account-mid-v2;ltuid=123;cookie_token=cookie-value;account_id=123;')
     return { status: 200, data: { retcode: 0, data: {} } }
@@ -295,7 +300,7 @@ test('传统 CK 响应仍保留 v2 LToken 与 mid 认证字段', async () => {
   const cookie = await client.exchangeCookie(secret, '123')
   assert.equal(cookie, 'ltoken_v2=ltoken-v2==;ltmid_v2=mid-v2;account_mid_v2=account-mid-v2;ltuid=123;cookie_token=cookie-value;account_id=123;')
   await client.record('https://api-takumi-record.mihoyo.com/game_record/app/hkrpg/api/index', cookie)
-  assert.equal(calls.length, 2)
+  assert.equal(calls.length, 3)
 })
 
 test('device fingerprint uses scoped host and preserves device ID', async () => {
@@ -350,10 +355,10 @@ test('Star Rail panel uses MiYouShe data and calculates True Pearl stats from re
     const character = panel.characters[0]
     assert.ok(calls.some(call => call.url.includes('/avatar/info?')))
     assert.equal(character.image, longImage)
-    assert.equal(character.icon, 'https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/icon/character/1503.png')
+    assert.equal(character.icon, 'https://cdn.jsdelivr.net/gh/Mar-7th/StarRailRes@master/icon/character/1503.png')
     assert.equal(character.stats.find(item => item.name === '生命值')?.value, '2755')
     assert.equal(character.calculatedStats?.find(item => item.name === '生命值')?.value, '2755')
-    assert.equal(character.traces[0].icon, 'https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/icon/skill/1503_basic_atk.png')
+    assert.equal(character.traces[0].icon, 'https://cdn.jsdelivr.net/gh/Mar-7th/StarRailRes@master/icon/skill/1503_basic_atk.png')
     assert.equal(character.calculatedStats?.find(item => item.name === '速度')?.value, '114')
     assert.equal(character.calculatedStats?.find(item => item.name === '效果抵抗')?.value, '18.6%')
     assert.equal(character.calculatedStats?.find(item => item.name === '欢愉度')?.value, '22.0%')
@@ -361,8 +366,8 @@ test('Star Rail panel uses MiYouShe data and calculates True Pearl stats from re
     assert.equal(character.calculatedStats?.find(item => item.name === '治疗量加成')?.value, '44.5%')
     assert.equal(character.calculatedStats?.find(item => item.name === '暴击率')?.value, '11.4%')
     assert.equal(character.calculatedStats?.length, 13)
-    assert.equal(character.lightCone?.icon, 'https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/icon/light_cone/21064.png')
-    assert.equal(character.relics[0].icon, 'https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/icon/relic/101_0.png')
+    assert.equal(character.lightCone?.icon, 'https://cdn.jsdelivr.net/gh/Mar-7th/StarRailRes@master/icon/light_cone/21064.png')
+    assert.equal(character.relics[0].icon, 'https://cdn.jsdelivr.net/gh/Mar-7th/StarRailRes@master/icon/relic/101_0.png')
     assert.ok(Math.abs(character.relics[0].mainValue! - 705.6) < 1e-8)
     assert.ok(Math.abs(character.relics[1].mainValue! - 352.8) < 1e-8)
     assert.ok(Math.abs((character.relics[0].subProperties?.[0].value || 0) - 0.162) < 1e-9)
@@ -840,4 +845,57 @@ test('Star Rail relic speed preserves decimal display precision and authoritativ
     assert.ok(Math.abs((speeds[index] ?? NaN) - expected) < 1e-9)
   }
   assert.equal(result.stats.find(stat => stat.name === '速度')?.value, '115')
+})
+
+test('panel prefers the finished properties from the record API over local calculation', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('面板不应依赖 Mihomo 展示列表') })
+  const character = {
+    id: 1511, name: '星神★阿哈', level: 80, rarity: 5, rank: 0, element: 'quantum',
+    properties: [
+      { property_type: 'hp', base: '2212', add: '1688', final: '3900' },
+      { property_type: 'atk', base: '1155', add: '558', final: '1714' },
+      { property_type: 'def', base: '840', add: '648', final: '1488' },
+      { property_type: 'spd', base: '94', add: '64', final: '158' },
+      { property_type: 'crit_rate', final: '61.0%' },
+      { property_type: 'crit_dmg', final: '170.9%' },
+      { property_type: 'elation_dmg', final: '0.0%' },
+    ],
+    // 行迹与光锥数据都没对上时，本地计算会直接放弃；这时候必须用接口给的成品属性。
+    equip: { id: 22007, name: '未来，有我们一起', level: 80, rank: 5 },
+    relics: [],
+    skills: [],
+  }
+  const client = {
+    discover: async () => [{ game: 'sr', uid: '103592444', region: 'prod_gf_cn' }],
+    record: async () => ({ retcode: 0, data: { avatar_list: [character] } }),
+  }
+  const panel = await createRecords(client as never).queryPanel({ game: 'sr', uid: '103592444', region: 'prod_gf_cn' } as GameRole, '', undefined, '星神★阿哈')
+  if (typeof panel === 'string') throw new Error(panel)
+  const result = panel.characters[0]
+  assert.equal(result.statsFromApi, true)
+  const stats = Object.fromEntries(result.stats.map(stat => [stat.name, stat.value]))
+  assert.deepEqual(stats, {
+    生命值: '3900', 攻击力: '1714', 防御力: '1488', 速度: '158',
+    暴击率: '61.0%', 暴击伤害: '170.9%', 欢愉度: '0.0%',
+  })
+  assert.equal(result.statDetails?.length, 4)
+  assert.deepEqual(result.statDetails?.[0], { field: '生命值', base: '2212', added: '1688', total: '3900', display: '3900' })
+})
+
+test('incomplete properties fall back to local calculation instead of being trusted', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('面板不应依赖 Mihomo 展示列表') })
+  const character = {
+    id: 1511, name: '星神★阿哈', level: 80,
+    properties: [{ property_type: 'crit_rate', final: '61.0%' }],
+    equip: { id: 22007, name: '未来，有我们一起', level: 80, rank: 5 },
+    relics: [],
+  }
+  const client = {
+    discover: async () => [{ game: 'sr', uid: '103592444', region: 'prod_gf_cn' }],
+    record: async () => ({ retcode: 0, data: { avatar_list: [character] } }),
+  }
+  const panel = await createRecords(client as never).queryPanel({ game: 'sr', uid: '103592444', region: 'prod_gf_cn' } as GameRole, '', undefined, '星神★阿哈')
+  if (typeof panel === 'string') throw new Error(panel)
+  assert.equal(panel.characters[0].statsFromApi, false)
+  assert.equal(panel.characters[0].stats.some(stat => stat.name === '暴击率'), false)
 })

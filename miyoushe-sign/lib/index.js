@@ -174,6 +174,12 @@ function createAccounts(ctx, keyText) {
       }
       return newRoles;
     },
+    async saveCookie(platform, userId, ltuid, cookie) {
+      const row = await passport(platform, userId, ltuid);
+      if (!row) return false;
+      await ctx.database.set("miyoushe_passport", { id: row.id }, { cookie: seal(cookie, [platform, userId, ltuid, "ck"]) });
+      return true;
+    },
     async saveToken(platform, userId, ltuid, token) {
       const row = await passport(platform, userId, ltuid);
       if (!row) {
@@ -405,7 +411,7 @@ function createClient(ctx, timeout, interval) {
       return request("https://passport-api.miyoushe.com/account/ma-cn-passport/app/queryQRLoginStatus", "", "POST", { ticket });
     },
     async qrExchange(stoken, mid) {
-      const result = await request("https://passport-api.miyoushe.com/account/ma-cn-session/app/exchange", "", "POST", { src_token: { token: stoken, token_type: 1 }, mid, dst_token_type: 4 });
+      const result = await request("https://passport-api.miyoushe.com/account/ma-cn-session/app/exchange", "", "POST", { src_token: { token: stoken, token_type: 1 }, mid, dst_token_type: 2 });
       const token = result.data?.token?.token;
       if (result.retcode !== 0 || typeof token !== "string" || !/^[^;\s\x00-\x1f]{1,2048}$/.test(token)) throw new Error("LToken \u6362\u53D6\u5931\u8D25\u3002");
       return token;
@@ -421,22 +427,33 @@ function createClient(ctx, timeout, interval) {
       const ltokenV2 = fields.get("ltoken_v2");
       const ltmidV2 = fields.get("ltmid_v2");
       const accountMidV2 = fields.get("account_mid_v2");
+      const mid = fields.get("mid") || fields.get("stmid") || accountMidV2 || ltmidV2;
       const identities = ["ltuid", "login_uid", "stuid", "account_id", "ltuid_v2", "account_id_v2"].map((name2) => fields.get(name2)).filter((value) => Boolean(value));
       const validToken = /* @__PURE__ */ __name((value) => Boolean(value && /^[^;\s\x00-\x1f]{1,2048}$/.test(value)), "validToken");
       if (!validToken(stoken) || !validToken(ltoken) && !validToken(ltokenV2) || !identities.length || identities.some((value) => value !== ltuid)) throw new Error("SToken \u6570\u636E\u4E0D\u5B8C\u6574\u3002");
       if (ltokenV2 && !validToken(ltokenV2) || ltmidV2 && !validToken(ltmidV2) || accountMidV2 && !validToken(accountMidV2)) throw new Error("SToken \u6570\u636E\u4E0D\u5B8C\u6574\u3002");
       const overseas = gameBiz2.endsWith("_global");
       const host = overseas ? "https://sg-public-api.hoyolab.com" : "https://api-takumi.mihoyo.com";
-      const result = await request(`${host}/auth/api/getCookieAccountInfoBySToken?game_biz=${encodeURIComponent(gameBiz2)}`, secret, overseas ? "POST" : "GET");
-      if (result.retcode !== 0) throw new Error("CK \u6362\u53D6\u5931\u8D25\u3002");
-      const token = result.data?.cookie_token;
-      const tokenV2 = result.data?.cookie_token_v2;
+      let token;
+      let tokenV2;
+      if (!overseas && validToken(mid)) {
+        const exchanged = await request("https://passport-api.miyoushe.com/account/ma-cn-session/app/exchange", secret, "POST", { src_token: { token: stoken, token_type: 1 }, mid, dst_token_type: 4 });
+        const value = exchanged.data?.token?.token;
+        if (exchanged.retcode === 0 && typeof value === "string" && validToken(value)) token = value;
+      }
+      if (!token) {
+        const result = await request(`${host}/auth/api/getCookieAccountInfoBySToken?game_biz=${encodeURIComponent(gameBiz2)}`, secret, overseas ? "POST" : "GET");
+        if (result.retcode !== 0) throw new Error("CK \u6362\u53D6\u5931\u8D25\u3002");
+        const legacy = result.data?.cookie_token;
+        const legacyV2 = result.data?.cookie_token_v2;
+        if (typeof legacyV2 === "string" && validToken(legacyV2)) tokenV2 = legacyV2;
+        if (typeof legacy === "string" && validToken(legacy)) token = legacy;
+      }
       if (tokenV2 !== void 0) {
-        if (typeof tokenV2 !== "string" || !validToken(tokenV2) || !ltokenV2 || !ltmidV2 || !accountMidV2) throw new Error("CK \u6362\u53D6\u5931\u8D25\u3002");
+        if (!ltokenV2 || !ltmidV2 || !accountMidV2) throw new Error("CK \u6362\u53D6\u5931\u8D25\u3002");
         return `ltuid=${ltuid};account_mid_v2=${accountMidV2};cookie_token_v2=${tokenV2};ltoken_v2=${ltokenV2};ltmid_v2=${ltmidV2};`;
       }
-      if (typeof token !== "string" || !/^[^;\s\x00-\x1f]{1,2048}$/.test(token)) throw new Error("CK \u6362\u53D6\u5931\u8D25\u3002");
-      if (!validToken(ltoken) && !validToken(ltokenV2)) throw new Error("CK \u6362\u53D6\u5931\u8D25\u3002");
+      if (!token) throw new Error(overseas || validToken(mid) ? "CK \u6362\u53D6\u5931\u8D25\u3002" : "CK \u6362\u53D6\u5931\u8D25\uFF1ASToken \u91CC\u6CA1\u6709 mid\uFF0C\u8BF7\u91CD\u65B0\u626B\u7801\u767B\u5F55\uFF0C\u6216\u8865\u4E0A mid \u5B57\u6BB5\u540E\u518D\u8BD5\u3002");
       return `${ltoken ? `ltoken=${ltoken};` : ""}${ltokenV2 ? `ltoken_v2=${ltokenV2};` : ""}${ltmidV2 ? `ltmid_v2=${ltmidV2};` : ""}${accountMidV2 ? `account_mid_v2=${accountMidV2};` : ""}ltuid=${ltuid};cookie_token=${token};account_id=${ltuid};`;
     },
     async fingerprint(deviceId, overseas, secret) {
@@ -3310,6 +3327,9 @@ var mihomoPropertyNames = {
   effect_res: "\u6548\u679C\u62B5\u6297",
   energy_regen_rate: "\u80FD\u91CF\u6062\u590D\u6548\u7387",
   healing_boost: "\u6CBB\u7597\u91CF\u52A0\u6210",
+  elation_dmg: "\u6B22\u6109\u5EA6",
+  spd_boost: "\u901F\u5EA6",
+  heal_boost: "\u6CBB\u7597\u91CF\u52A0\u6210",
   physical_dmg_boost: "\u7269\u7406\u5C5E\u6027\u4F24\u5BB3\u63D0\u9AD8",
   fire_dmg_boost: "\u706B\u5C5E\u6027\u4F24\u5BB3\u63D0\u9AD8",
   ice_dmg_boost: "\u51B0\u5C5E\u6027\u4F24\u5BB3\u63D0\u9AD8",
@@ -3318,6 +3338,61 @@ var mihomoPropertyNames = {
   quantum_dmg_boost: "\u91CF\u5B50\u5C5E\u6027\u4F24\u5BB3\u63D0\u9AD8",
   imaginary_dmg_boost: "\u865A\u6570\u5C5E\u6027\u4F24\u5BB3\u63D0\u9AD8"
 };
+var elementNames = {
+  physical: "\u7269\u7406",
+  fire: "\u706B",
+  ice: "\u51B0",
+  lightning: "\u96F7",
+  thunder: "\u96F7",
+  wind: "\u98CE",
+  quantum: "\u91CF\u5B50",
+  imaginary: "\u865A\u6570"
+};
+var pathNames = {
+  destruction: "\u6BC1\u706D",
+  thehunt: "\u5DE1\u730E",
+  erudition: "\u667A\u8BC6",
+  harmony: "\u540C\u8C10",
+  preservation: "\u5B58\u62A4",
+  nihility: "\u865A\u65E0",
+  abundance: "\u4E30\u9976",
+  memory: "\u8BB0\u5FC6",
+  remembrance: "\u8BB0\u5FC6",
+  elation: "\u6B22\u6109"
+};
+function elementLabel(value) {
+  if (!value) return void 0;
+  return elementNames[value.toLowerCase()] || value;
+}
+__name(elementLabel, "elementLabel");
+function pathLabel(value) {
+  if (!value) return void 0;
+  return pathNames[value.toLowerCase()] || value;
+}
+__name(pathLabel, "pathLabel");
+function apiPropertyStats(value, propertyInfo) {
+  const stats = [];
+  const details = [];
+  if (!Array.isArray(value)) return { stats, details };
+  const names = /* @__PURE__ */ new Set();
+  for (const item of value) {
+    if (!isRecord(item)) continue;
+    const type = valueOf(item, ["property_type", "type", "field", "key"]);
+    const name2 = valueOf(item, ["name", "property_name"]) || mihomoPropertyNames[String(type || "").toLowerCase()] || (type ? propertyName(item, propertyInfo) : void 0) || type;
+    const final = valueOf(item, ["final", "total", "value", "display_value", "display"]);
+    if (!name2 || !final) continue;
+    names.add(name2);
+    stats.push({ name: name2, value: final });
+    const base = valueOf(item, ["base", "base_value"]);
+    const added = valueOf(item, ["add", "added", "addition", "extra"]);
+    if (base !== void 0 || added !== void 0) {
+      details.push({ field: name2, base: base ?? "-", added: added ?? "-", total: final, display: valueOf(item, ["display"]) || final });
+    }
+  }
+  const confident = ["\u751F\u547D\u503C", "\u653B\u51FB\u529B", "\u9632\u5FA1\u529B"].every((name2) => names.has(name2));
+  return confident ? { stats, details } : { stats: [], details: [] };
+}
+__name(apiPropertyStats, "apiPropertyStats");
 var mihomoTraceIcons = {
   "150301": "icon/skill/1503_basic_atk.png",
   "150302": "icon/skill/1503_skill.png",
@@ -3570,10 +3645,10 @@ function accountCharacterAvatar(game, character, id) {
     }
   }
   if (!/^\d+$/.test(id)) return void 0;
-  return game === "sr" ? assetUrl(`image/character/${id}_Splash.png`) || starRailIcon("character", id) : `https://enka.network/ui/UI_Gacha_AvatarImg_${encodeURIComponent(id)}.png`;
+  return game === "sr" ? assetUrl(`image/character_preview/${id}.png`) || starRailIcon("character", id) : `https://enka.network/ui/UI_Gacha_AvatarImg_${encodeURIComponent(id)}.png`;
 }
 __name(accountCharacterAvatar, "accountCharacterAvatar");
-var starRailAssetBase = "https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/";
+var starRailAssetBase = "https://cdn.jsdelivr.net/gh/Mar-7th/StarRailRes@master/";
 function assetUrl(value) {
   const path = typeof value === "string" ? value.trim() : void 0;
   if (!path) return void 0;
@@ -3585,6 +3660,12 @@ function staticIcon(path) {
   return assetUrl(path);
 }
 __name(staticIcon, "staticIcon");
+function isStarRailCharacterName(name2) {
+  const target = name2.trim().toLowerCase();
+  if (!target) return false;
+  return Object.values(characterProfiles).some((item) => String(item?.name || "").toLowerCase() === target);
+}
+__name(isStarRailCharacterName, "isStarRailCharacterName");
 function starRailIcon(kind, id, relicPosition, relicSetId) {
   if (kind === "character" && id) return staticIcon(`icon/character/${id}.png`);
   if (kind === "light_cone" && id) return staticIcon(`icon/light_cone/${id}.png`);
@@ -3992,8 +4073,10 @@ function normalizeCharacter(value, propertyInfo) {
   const normalizedProperties = normalizeProperties(statsSource, propertyInfo);
   const attributes = normalizedProperties.length ? normalizedProperties : normalizeStats(statsSource, propertyInfo);
   const mihomoStats = normalizeMihomoStats(value.statistics).length ? normalizeMihomoStats(value.statistics) : normalizeMihomoStats(value.attributes);
-  const stats = mihomoStats.length ? mihomoStats : attributes;
+  const apiStats = apiPropertyStats(value.properties, propertyInfo);
+  const stats = apiStats.stats.length ? apiStats.stats : mihomoStats.length ? mihomoStats : attributes;
   const relics = relicSource.map((item) => normalizeRelic(item, propertyInfo)).filter((item) => !!item);
+  const profile = characterProfiles[valueOf(character, ["id", "avatar_id", "character_id"]) || ""];
   const normalized = {
     id: valueOf(character, ["id", "avatar_id", "character_id"]),
     name: valueOf(character, ["name", "avatar_name", "character_name"]) || "\u672A\u77E5\u89D2\u8272",
@@ -4003,13 +4086,14 @@ function normalizeCharacter(value, propertyInfo) {
     promotion: valueOf(character, ["promotion", "promote_level"]),
     icon: starRailIcon("character", valueOf(character, ["id", "avatar_id", "character_id"])) || mihomoImage(value) || mihomoImage(base),
     image: assetUrl(value.portrait) || assetUrl(value.preview) || assetUrl(base.portrait) || assetUrl(base.preview) || mihomoImage(value) || mihomoImage(base),
-    element: valueOf(character, ["element_name", "attribute_name"]) || (isRecord(value.element) ? valueOf(value.element, ["name", "id"]) : valueOf(character, ["element", "attribute"])),
+    element: elementLabel(valueOf(character, ["element_name", "attribute_name"]) || (isRecord(value.element) ? valueOf(value.element, ["name", "id"]) : valueOf(character, ["element", "attribute"]))) || elementLabel(profile?.element),
     elementIcon: isRecord(value.element) ? mihomoImage(value.element) : void 0,
-    path: valueOf(character, ["path_name", "career"]) || (isRecord(value.path) ? valueOf(value.path, ["name", "id"]) : valueOf(character, ["path"])),
+    path: pathLabel(valueOf(character, ["path_name", "career"]) || (isRecord(value.path) ? valueOf(value.path, ["name", "id"]) : valueOf(character, ["path"]))) || pathLabel(profile?.path),
     pathId: isRecord(value.path) ? valueOf(value.path, ["id"]) : void 0,
     pathIcon: isRecord(value.path) ? mihomoImage(value.path) : void 0,
     statsIcon: Object.assign({}, mihomoStatIcons(value.attributes), mihomoStatIcons(value.additions), mihomoStatIcons(value.properties)),
-    statDetails: mihomoStatDetails(value.statistics, value.attributes, value.additions),
+    statDetails: apiStats.details.length ? apiStats.details : mihomoStatDetails(value.statistics, value.attributes, value.additions),
+    statsFromApi: apiStats.stats.length > 0,
     lightCone,
     stats,
     traces: normalizeTraces(value.skill_tree || value.skill_tree_list || value.skills || value.traces),
@@ -4157,8 +4241,8 @@ ${lines.length ? lines.join("\n") : "\u6682\u65E0\u738B\u68CB\u8BB0\u5F55\u3002"
       const nodes = ["node_1", "node_2", "node_3"].map((key) => floor[key]).filter(isRecord);
       const scores = nodes.map((node) => Number(node.score)).filter(Number.isFinite);
       const score = text(floor.score) || (scores.length ? String(scores.reduce((sum, item) => sum + item, 0)) : void 0);
-      const stars2 = text(floor.star_num) || text(floor.star) || text(floor.total_star);
-      lines.push(`${maxFloor ? "\u6700\u9AD8\u901A\u5173" : "\u5173\u5361"}\uFF1A${name2}${stars2 ? `\uFF08${stars2} \u661F\uFF09` : ""}${score ? `\uFF0C\u5F97\u5206 ${score}` : ""}`);
+      const stars = text(floor.star_num) || text(floor.star) || text(floor.total_star);
+      lines.push(`${maxFloor ? "\u6700\u9AD8\u901A\u5173" : "\u5173\u5361"}\uFF1A${name2}${stars ? `\uFF08${stars} \u661F\uFF09` : ""}${score ? `\uFF0C\u5F97\u5206 ${score}` : ""}`);
     }
   } else if (text(data.max_floor)) {
     lines.push(`\u6700\u9AD8\u901A\u5173\uFF1A${text(data.max_floor)}`);
@@ -4216,41 +4300,45 @@ function createRecords(client, cache) {
     }
     __name(section, "section");
     const index = await section("index");
+    if (index.error && !isRecord(index.data)) return index.error;
     const data = isRecord(index.data) ? index.data : {};
     const role = isRecord(data.role) ? data.role : {};
-    const profile = game === "sr" ? await section("role/basicInfo") : void 0;
-    const profileData = isRecord(profile?.data) ? profile.data : {};
-    const profileRole = isRecord(profileData.role) ? profileData.role : {};
     const roleSection = game === "gs" ? await section("character/list", void 0, { role_id: account.uid, server: account.region }) : await section("avatar/basic");
     const characters2 = roleList(roleSection.data);
     const overview = {
       game,
       uid: account.uid,
-      nickname: text(role.nickname) || text(data.nickname) || text(profileRole.nickname) || text(profileData.nickname) || "\u672A\u77E5",
-      avatar: accountAvatar(role) || accountAvatar(data) || accountAvatar(profileRole) || accountAvatar(profileData),
-      level: text(role.level) || text(data.level) || text(profileRole.level) || text(profileData.level),
-      server: text(profileData.region_name) || text(profileRole.region_name) || account.region,
+      nickname: text(role.nickname) || text(data.nickname) || "\u672A\u77E5",
+      avatar: accountAvatar(role) || accountAvatar(data),
+      level: text(role.level) || text(data.level),
+      server: account.region,
       characters: characters2.map((character) => {
         const id = valueOf(character, ["id", "avatar_id", "character_id"]) || "\u672A\u77E5ID";
         return {
           id,
           name: valueOf(character, ["name", "avatar_name", "character_name"]) || "\u672A\u77E5\u6635\u79F0",
-          avatar: accountCharacterAvatar(game, character, id)
+          avatar: accountCharacterAvatar(game, character, id),
+          level: valueOf(character, ["level"]),
+          rank: valueOf(character, ["rank", "eidolon"]),
+          rarity: valueOf(character, ["rarity"])
         };
       })
     };
-    if (game === "sr" && includeChallenges) {
+    if (roleSection.error) overview.detailsUnavailable = true;
+    if (game === "sr" && includeChallenges && !roleSection.error) {
       const challengeTypes = ["forgotten", "fiction", "apocalypse", "anomaly"];
-      const challengeResults = await Promise.all(challengeTypes.map(async (type) => {
+      const challengeResults = [];
+      for (const type of challengeTypes) {
         const query2 = new URLSearchParams({ role_id: account.uid, schedule_type: "1", server: account.region });
         try {
           const result = await client.record(`${host(account.region)}${prefix}${recordTypes.sr[type]}?${query2}`, secret, void 0, device);
-          return result.retcode === 0 && isRecord(result.data) ? [type, result.data] : void 0;
+          if (result.retcode === 0 && isRecord(result.data)) challengeResults.push([type, result.data]);
+          if ([1034, 10035].includes(result.retcode)) break;
         } catch {
-          return void 0;
+          continue;
         }
-      }));
-      overview.challenges = Object.fromEntries(challengeResults.filter((item) => item !== void 0));
+      }
+      overview.challenges = Object.fromEntries(challengeResults);
     }
     return overview;
   }
@@ -4268,6 +4356,24 @@ function createRecords(client, cache) {
     }
   }
   __name(queryStamina, "queryStamina");
+  const starRailSource = "https://cdn.jsdelivr.net/gh/Mar-7th/StarRailRes@master/index_new/cn/";
+  const starRailResourceTtl = 12 * 60 * 60 * 1e3;
+  const starRailWarmedAt = /* @__PURE__ */ new Map();
+  async function loadStarRailResource(resource, file, maxAge) {
+    if (!cache) return false;
+    const id = `starrail:${file}`;
+    const remote = await cache.getOrFetch(id, async () => {
+      const response = await fetch(`${starRailSource}${file}`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(15e3) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const value = await response.json();
+      if (!isRecord(value)) throw new Error("invalid JSON resource");
+      return { source: `${starRailSource}${file}`, version: "master", data: value };
+    }, maxAge);
+    if (!remote) return false;
+    starRailWarmedAt.set(resource, Date.now());
+    return mergeStarRailData(resource, remote);
+  }
+  __name(loadStarRailResource, "loadStarRailResource");
   async function warmStarRailData(data) {
     if (!cache || !isRecord(data)) return;
     const avatars = roleList(data);
@@ -4282,27 +4388,23 @@ function createRecords(client, cache) {
         if (coneId) lightCones.add(coneId);
       }
     }
-    const source2 = "https://cdn.jsdelivr.net/gh/Mar-7th/StarRailRes@master/index_new/cn/";
     const resources = [
       ["characters", "characters.json", ids],
       ["characterPromotions", "character_promotions.json", ids],
-      ["characterSkillTrees", "character_skill_trees.json", ids],
+      ["characterSkills", "character_skills.json", /* @__PURE__ */ new Set()],
+      ["characterSkillTrees", "character_skill_trees.json", /* @__PURE__ */ new Set()],
+      ["relicSets", "relic_sets.json", /* @__PURE__ */ new Set()],
       ["lightCones", "light_cones.json", lightCones],
       ["lightConePromotions", "light_cone_promotions.json", lightCones],
       ["lightConeRanks", "light_cone_ranks.json", lightCones]
     ];
     await Promise.all(resources.map(async ([resource, file, wanted]) => {
-      const missing = [...wanted].some((id2) => !(id2 in starRailData[resource]));
-      if (!missing) return;
-      const id = `starrail:${file}`;
-      const remote = await cache.getOrFetch(id, async () => {
-        const response = await fetch(`${source2}${file}`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(15e3) });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        const value = await response.json();
-        if (!isRecord(value)) throw new Error("invalid JSON resource");
-        return { source: `${source2}${file}`, version: "master", data: value };
-      });
-      if (remote) mergeStarRailData(resource, remote);
+      const lookup = starRailData[resource];
+      const missing = /* @__PURE__ */ __name(() => [...wanted].some((id) => !(id in lookup)), "missing");
+      const stale = Date.now() - (starRailWarmedAt.get(resource) || 0) > starRailResourceTtl;
+      if (!missing() && !stale) return;
+      await loadStarRailResource(resource, file, starRailResourceTtl);
+      if (missing()) await loadStarRailResource(resource, file, 0);
     }));
   }
   __name(warmStarRailData, "warmStarRailData");
@@ -4382,7 +4484,8 @@ function createRecords(client, cache) {
       }
     }
     let panel = normalizePanel(game, account, result.data);
-    if (game === "sr") panel = await enrichStarRailPanel(account, panel);
+    const needsImages = game === "sr" && panel.characters.some((character2) => !character2.image || !character2.lightCone?.icon || character2.traces.some((trace) => !trace.icon) || character2.relics.some((relic) => !relic.icon));
+    if (needsImages) panel = await enrichStarRailPanel(account, panel);
     if (character) {
       const selected = panel.characters.find((item) => [item.name, item.id].some((value) => String(value || "").toLowerCase() === character.trim().toLowerCase()));
       if (!selected) return `\u672A\u627E\u5230\u89D2\u8272\u201C${character}\u201D\uFF0C\u5F53\u524D\u63A5\u53E3\u8FD4\u56DE ${panel.characters.length} \u4E2A\u89D2\u8272\u3002`;
@@ -4591,6 +4694,20 @@ __name(createVault, "createVault");
 
 // src/panel.ts
 var import_koishi = require("koishi");
+
+// src/icons.ts
+var starIcon = "data:image/png;base64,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";
+var extraStarIcon = "data:image/png;base64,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";
+var starCss = '.star-mark,.extra-mark{display:inline-block;background-position:center;background-repeat:no-repeat;background-size:contain}.star-mark{background-image:url("' + starIcon + '")}.extra-mark{background-image:url("' + extraStarIcon + '")}';
+function starRow(count, extra = false) {
+  const filled = Math.max(0, Math.min(3, count));
+  return `${'<i class="star-mark"></i>'.repeat(filled)}${extra ? '<i class="extra-mark"></i>' : ""}`;
+}
+__name(starRow, "starRow");
+var eidolonIcon = "data:image/png;base64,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";
+var eidolonCss = '.eidolon-mark{display:inline-block;width:10px;height:10px;margin-right:2px;vertical-align:-1px;background:url("' + eidolonIcon + '") center/contain no-repeat}';
+
+// src/panel.ts
 function recordValue(data, keys) {
   for (const key of keys) {
     const value = data?.[key];
@@ -4603,12 +4720,6 @@ function challengeText(data, keys) {
   return recordValue(data, keys);
 }
 __name(challengeText, "challengeText");
-function stars(value, total = 3, extra = false) {
-  if (!value) return "";
-  const count = Math.max(0, Math.min(total, Number(value) || 0));
-  return `<span class="stars" aria-label="${escape(value)}\u661F">${"\u2605".repeat(count)}${"\u2606".repeat(total - count)}${extra ? '<i class="extra-star" title="\u661F\u542F\u6A21\u5F0F">\u2726</i>' : ""}</span>`;
-}
-__name(stars, "stars");
 function challengeFloor(data) {
   const details = Array.isArray(data.all_floor_detail) ? data.all_floor_detail.filter((item) => item && typeof item === "object") : [];
   const maxFloor = challengeText(data, ["max_floor"]);
@@ -4627,23 +4738,28 @@ function challengeFloor(data) {
   return name2 ? { name: name2, score, star, extraStar } : void 0;
 }
 __name(challengeFloor, "challengeFloor");
-function challengeRows(data) {
+var challengeThemes = [
+  ["forgotten", "\u5FD8\u5374\u4E4B\u5EAD", "#a493e0", "#262040"],
+  ["fiction", "\u865A\u6784\u53D9\u4E8B", "#7bb3e6", "#182636"],
+  ["apocalypse", "\u672B\u65E5\u5E7B\u5F71", "#d79ccc", "#2e2133"]
+];
+function challengeCards(data) {
   if (!data) return "";
-  const items = [
-    ["forgotten", "\u5FD8\u5374\u4E4B\u5EAD"],
-    ["fiction", "\u865A\u6784\u53D9\u4E8B"],
-    ["apocalypse", "\u672B\u65E5\u5E7B\u5F71"]
-  ].map(([key, label]) => {
-    const floor = challengeFloor(data[key] || {});
-    if (!floor) return "";
-    const baseStars = stars(floor.star);
-    const extraStar = Number(floor.extraStar) > 0;
-    const starDisplay = `<span class="stars" aria-label="${escape(floor.star || "0")}\u661F${extraStar ? "\uFF0C\u542B\u661F\u542F\u661F" : ""}">${baseStars.replace(/^<span[^>]*>|<\/span>$/g, "")}${extraStar ? '<i class="extra-star" title="\u661F\u542F\u6A21\u5F0F">\u2726</i>' : ""}</span>`;
-    return `<div class="challenge-row"><strong>${label}</strong><span class="challenge-floor">${escape(floor.name)}</span><span class="challenge-result">${starDisplay}${floor.score ? `<small>\u5F97\u5206 ${escape(floor.score)}</small>` : ""}</span></div>`;
+  const items = challengeThemes.map(([key, label, accent, tint]) => {
+    const raw = data[key];
+    if (!raw) return "";
+    const floor = challengeFloor(raw);
+    const name2 = floor?.name;
+    const count = Number(floor?.star) || 0;
+    const battles = recordValue(raw, ["total_battle_times", "battle_times", "battle_num", "total_battle_num"]);
+    const score = recordValue(raw, ["max_score"]) || floor?.score;
+    if (!name2 && !count) return "";
+    const starText = count > 0 ? `<span class="stars">${starRow(count, count > 3)}</span>` : '<span class="none">\u6682\u65E0\u6218\u7EE9</span>';
+    return `<article class="challenge-card" style="--accent:${accent};--tint:${tint}"><div class="challenge-info"><strong>${label}</strong><span class="challenge-floor">${name2 ? `\u6700\u9AD8\u5173\u5361 \xB7 ${escape(name2)}` : "\u6682\u65E0\u901A\u5173\u8BB0\u5F55"}</span>${battles ? `<span class="challenge-battles">\u6311\u6218 ${escape(battles)} \u6B21</span>` : ""}</div><div class="challenge-score">${starText}${score ? `<small>\u603B\u5206 ${escape(score)}</small>` : ""}</div></article>`;
   }).filter(Boolean).join("");
   return items ? `<section class="challenge-list"><h2>\u6311\u6218\u8BB0\u5F55</h2>${items}</section>` : "";
 }
-__name(challengeRows, "challengeRows");
+__name(challengeCards, "challengeCards");
 function anomalyCard(data) {
   if (!data) return "";
   const peaks = Array.isArray(data.challenge_peak_records) ? data.challenge_peak_records : [];
@@ -4652,12 +4768,26 @@ function anomalyCard(data) {
   const group = peak.group && typeof peak.group === "object" ? peak.group : void 0;
   const bossInfo = peak.boss_info && typeof peak.boss_info === "object" ? peak.boss_info : void 0;
   const bossRecord = peak.boss_record && typeof peak.boss_record === "object" ? peak.boss_record : void 0;
-  const bossName = challengeText(bossInfo, ["name_mi18n", "name"]);
-  const bossStars = challengeText(peak, ["boss_stars"]) || challengeText(bossRecord, ["star_num"]);
-  const mobStars = challengeText(peak, ["mob_stars"]);
-  const battle = challengeText(data.challenge_peak_best_record_brief, ["total_battle_num"]);
-  if (!bossName && !bossStars && !mobStars && !battle) return "";
-  return `<section class="anomaly-card"><div class="anomaly-row"><strong>\u5F02\u76F8\u4EF2\u88C1</strong><span class="anomaly-season">${escape(challengeText(group, ["name_mi18n", "name"]) || "\u672C\u671F")}</span><span class="anomaly-extra">${battle ? `\u6311\u6218 ${escape(battle)} \u6B21` : ""}</span></div><div class="anomaly-grid"><div><label>\u738B\u68CB</label><strong>${escape(bossName || "\u5DF2\u8BB0\u5F55")}</strong><span>${stars(bossStars, 3)}</span></div><div><label>\u9A91\u58EB</label><strong>\u4E09\u5173\u5408\u8BA1</strong><span class="mob-total">${escape(mobStars || "7")} \u661F</span></div></div></section>`;
+  const mobs = Array.isArray(peak.mob_infos) ? peak.mob_infos : [];
+  const mobRecords = Array.isArray(peak.mob_records) ? peak.mob_records : [];
+  const brief = data.challenge_peak_best_record_brief && typeof data.challenge_peak_best_record_brief === "object" ? data.challenge_peak_best_record_brief : void 0;
+  if (!bossInfo && !mobs.length && !brief) return "";
+  const season = recordValue(group, ["name_mi18n", "name"]) || "\u672C\u671F";
+  const battles = recordValue(brief, ["total_battle_num"]);
+  const badge = /* @__PURE__ */ __name((stars) => {
+    const count = Number(stars) || 0;
+    return count > 0 ? `<span class="anomaly-stars">${starRow(count, count > 3)}</span>` : '<span class="anomaly-stars none">\u672A\u901A\u5173</span>';
+  }, "badge");
+  const bossStars = (bossRecord && bossRecord.has_challenge_record === true ? recordValue(bossRecord, ["star_num"]) : void 0) || (Number(recordValue(peak, ["boss_stars"])) > 0 ? recordValue(peak, ["boss_stars"]) : void 0);
+  const mobStars = Number(recordValue(peak, ["mob_stars"])) > 0 ? recordValue(peak, ["mob_stars"]) : void 0;
+  const bossRow = bossInfo || bossStars ? `<div class="anomaly-row boss"><span class="anomaly-label">\u738B\u68CB</span><span class="anomaly-name">${escape(recordValue(bossInfo, ["name_mi18n", "name"]) || "\u6682\u65E0")}${recordValue(bossInfo, ["hard_mode_name_mi18n"]) ? `<small>${escape(recordValue(bossInfo, ["hard_mode_name_mi18n"]))}</small>` : ""}</span>${badge(bossStars)}</div>` : "";
+  const knightRows = mobs.length ? mobs.map((info, index) => {
+    const item = info && typeof info === "object" ? info : {};
+    const record = mobRecords[index] && typeof mobRecords[index] === "object" ? mobRecords[index] : void 0;
+    const stars = record && record.has_challenge_record === true ? recordValue(record, ["star_num"]) : void 0;
+    return `<div class="anomaly-row"><span class="anomaly-label">${escape(recordValue(item, ["name"]) || `\u9A91\u58EB\uFF08${index + 1}\uFF09`)}</span><span class="anomaly-name">${escape(recordValue(item, ["monster_name"]) || "\u2014")}</span>${badge(stars)}</div>`;
+  }).join("") : mobStars ? `<div class="anomaly-row"><span class="anomaly-label">\u9A91\u58EB</span><span class="anomaly-name">\u4E09\u5173\u5408\u8BA1</span>${badge(mobStars)}</div>` : "";
+  return `<article class="anomaly-card"><div class="anomaly-head"><strong>\u5F02\u76F8\u4EF2\u88C1</strong><span class="anomaly-season">${escape(season)}</span>${battles ? `<span class="anomaly-battles">\u6311\u6218 ${escape(battles)} \u6B21</span>` : ""}</div>${bossRow}${knightRows}</article>`;
 }
 __name(anomalyCard, "anomalyCard");
 function serverName(region) {
@@ -4666,7 +4796,13 @@ function serverName(region) {
     prod_official_usa: "America",
     prod_official_eur: "Europe",
     prod_official_asia: "Asia",
-    prod_official_cht: "TW/HK/MO"
+    prod_official_cht: "TW/HK/MO",
+    cn_gf01: "\u5929\u7A7A\u5C9B",
+    cn_qd01: "\u4E16\u754C\u6811",
+    os_usa: "America",
+    os_euro: "Europe",
+    os_asia: "Asia",
+    os_cht: "TW/HK/MO"
   };
   return region ? names[region] || region : "\u672A\u77E5\u670D\u52A1\u5668";
 }
@@ -4737,7 +4873,7 @@ function characterHtml(character) {
   return `<section class="character">
     <div class="hero"><div class="portrait">${image(character.image || character.icon, "character-image")}</div><div class="hero-info"><h2>${escape(character.name)}</h2><div class="tags">${character.level ? `<span>Lv.${escape(character.level)}</span>` : ""}${character.rank !== void 0 ? `<span>\u661F\u9B42 ${escape(character.rank)}</span>` : ""}${character.rarity ? `<span>\u2605${escape(character.rarity)}</span>` : ""}</div><div class="element">${character.elementIcon ? image(character.elementIcon, "type-icon") : ""}${character.pathIcon ? image(character.pathIcon, "type-icon") : ""}${escape([character.element, character.path].filter(Boolean).join(" \xB7 ") || "\u5C5E\u6027\u4FE1\u606F\u672A\u77E5")}</div></div></div>
     <div class="block"><h3>\u5149\u9525</h3>${cone}${character.lightCone?.stats?.length ? `<div class="cone-stats">${affixList(character.lightCone.stats)}</div>` : ""}</div><div class="block trace-block"><h3>\u884C\u8FF9</h3>${traces}</div>
-    <div class="block"><h3>\u89D2\u8272\u5C5E\u6027</h3><div class="source-note">${character.calculatedStats?.length ? "\u6309\u7C73\u6E38\u793E\u88C5\u5907\u4E0E\u884C\u8FF9\u8BA1\u7B97\u5E38\u9A7B\u5C5E\u6027\uFF1B\u751F\u547D\uFF0F\u653B\u51FB\uFF0F\u9632\u5FA1\uFF1D\u89D2\u8272\u4E0E\u5149\u9525\u767D\u503C\u4E4B\u548C\xD7\uFF081\uFF0B\u767E\u5206\u6BD4\u52A0\u6210\uFF09\uFF0B\u56FA\u5B9A\u52A0\u6210\u3002" : "\u5C5E\u6027\u6765\u81EA\u9762\u677F\u63A5\u53E3\u3002"}</div><div class="stats">${stats}</div>${statDetails}</div>
+    <div class="block"><h3>\u89D2\u8272\u5C5E\u6027</h3><div class="source-note">${character.statsFromApi ? "\u6570\u503C\u53D6\u81EA\u9762\u677F\u63A5\u53E3\u7684\u6210\u54C1\u5C5E\u6027\uFF0C\u4E0E\u6E38\u620F\u5185\u4E00\u81F4\uFF1B\u62EC\u6CE8\u4E3A\u57FA\u7840\u503C\uFF0B\u52A0\u6210\u3002" : character.calculatedStats?.length ? "\u6309\u7C73\u6E38\u793E\u88C5\u5907\u4E0E\u884C\u8FF9\u8BA1\u7B97\u5E38\u9A7B\u5C5E\u6027\uFF1B\u751F\u547D\uFF0F\u653B\u51FB\uFF0F\u9632\u5FA1\uFF1D\u89D2\u8272\u4E0E\u5149\u9525\u767D\u503C\u4E4B\u548C\xD7\uFF081\uFF0B\u767E\u5206\u6BD4\u52A0\u6210\uFF09\uFF0B\u56FA\u5B9A\u52A0\u6210\u3002" : "\u5C5E\u6027\u6765\u81EA\u9762\u677F\u63A5\u53E3\u3002"}</div><div class="stats">${stats}</div>${statDetails}</div>
     <div class="block"><h3>\u9057\u5668</h3>${scoreHtml(character.relicScore, true)}${character.relicScore ? '<div class="source-note">\u8BC4\u5206\u6765\u6E90\uFF1Afribbels hsr-optimizer \xB7 \u6709\u6548\u8BCD\u6761\u4E3A\u52A0\u6743\u8BCD\u6761\u6570\uFF0C\u8BC4\u5206\u4E3A\u8BE5\u90E8\u4F4D\u7406\u8BBA\u6EE1\u503C\u7684\u767E\u5206\u6BD4\u3002</div>' : ""}<div class="relics">${relics}</div></div>
   </section>`;
 }
@@ -4813,10 +4949,16 @@ function createPanel(ctx) {
   }, { primary: "id" });
   return {
     async renderAccount(data, userAvatar) {
-      const characters2 = data.characters.length ? data.characters.map((character) => `<article class="character-card">${image(character.avatar, "character-avatar")}<strong>${escape(character.name)}</strong></article>`).join("") : '<div class="empty">\u6682\u65E0\u89D2\u8272\u5C55\u793A\u6570\u636E</div>';
       const avatar = image(data.avatar || (userAvatar ? userAvatar.replace(/^http:\/\//i, "https://") : void 0), "account-avatar");
       const title = data.nickname === "\u672A\u77E5" ? `${data.game === "gs" ? "\u539F\u795E" : "\u661F\u7A79\u94C1\u9053"}\u8D26\u53F7` : data.nickname;
-      const html = `<html><head><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0;padding:14px;width:640px;background:#111827;color:#f5f7fb;font-family:Arial,'Microsoft YaHei',sans-serif}.sheet{padding:14px;border:1px solid #46536b;border-radius:12px;background:#1b2537}.account-head{display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid #46536b}.account-avatar{width:56px;height:56px;border-radius:50%;object-fit:cover;background:#263149;border:2px solid #7384a7}.account-info{min-width:0}.account-info h1{margin:0 0 4px;font-size:18px;overflow-wrap:anywhere}.account-info small{color:#aebbd2;font-size:10px}.character-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-top:12px}.character-card{overflow:hidden;border:1px solid #3a4862;border-radius:7px;background:#263149;text-align:center}.character-avatar{display:block;width:100%;aspect-ratio:3/4;object-fit:cover;background:#1b2537}.character-card strong{display:block;padding:5px 3px;font-size:10px;line-height:1.25;overflow-wrap:anywhere}.placeholder{display:flex;align-items:center;justify-content:center;color:#9caac2;font-size:10px}.empty{grid-column:1/-1;padding:20px;text-align:center;color:#aebbd2}</style></head><body><main class="sheet"><header class="account-head">${avatar}<div class="account-info"><h1>${escape(title)}</h1><small>UID ${escape(data.uid)}</small></div></header><section class="character-grid">${characters2}</section></main></body></html>`;
+      const cards = data.characters.length ? data.characters.map((character) => {
+        const rarity = Number(character.rarity) >= 5 ? "rarity-5" : Number(character.rarity) === 4 ? "rarity-4" : "";
+        const level = character.level ? `<span class="role-badge level">Lv.${escape(character.level)}</span>` : "";
+        const rank = character.rank !== void 0 && character.rank !== "" ? `<span class="role-badge rank"><i class="eidolon-mark"></i>${escape(character.rank)}</span>` : "";
+        return `<article class="role-card ${rarity}"><div class="role-portrait">` + image(character.avatar, "role-avatar") + `${level}${rank}<span class="role-name">${escape(character.name)}</span></div></article>`;
+      }).join("") : '<div class="empty">\u6682\u65E0\u89D2\u8272\u5C55\u793A\u6570\u636E</div>';
+      const count = data.characters.length ? `<span class="role-count">${data.characters.length} \u540D\u89D2\u8272</span>` : "";
+      const html = `<html><head><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0;padding:14px;width:920px;background:#0f1522;color:#eef3ff;font-family:Arial,'Microsoft YaHei',sans-serif}.sheet{padding:14px 16px 16px;border:1px solid #2a3550;border-radius:14px;background:#141d2c}.account-head{display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid #26324a}.account-avatar{width:56px;height:56px;border-radius:50%;object-fit:cover;border:2px solid #e7d49e;background:#263149}.account-avatar.placeholder{display:flex;align-items:center;justify-content:center;color:#9caac2;font-size:10px;text-align:center}.account-info{min-width:0}.account-info h1{margin:0 0 4px;font-size:19px;overflow-wrap:anywhere}.account-info small{color:#9dadc7;font-size:11px}.role-count{margin-left:auto;font-size:12px;color:#9dadc7;background:#ffffff10;border:1px solid #ffffff1c;border-radius:999px;padding:4px 12px;flex:none}.role-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:7px;margin-top:12px}.role-card{position:relative;overflow:hidden;border:1px solid #2a3550;border-radius:8px;background:#1a2233}.role-portrait{position:relative;width:100%;aspect-ratio:3/4;background:linear-gradient(180deg,#35415c,#1c2537);overflow:hidden}.role-avatar{display:block;width:100%;height:100%;object-fit:cover}.role-avatar.placeholder{display:flex;align-items:center;justify-content:center;color:#8d9bb4;font-size:10px;text-align:center;width:100%;height:100%}.role-badge{position:absolute;top:3px;display:flex;align-items:center;font-size:10px;line-height:1.1;padding:2px 4px;border-radius:5px;background:#0b1220b3;border:1px solid #ffffff1f;color:#eef3ff;white-space:nowrap}.role-badge.level{left:3px}.role-badge.rank{right:3px;color:#ffd98a}.role-name{position:absolute;left:0;right:0;bottom:0;padding:11px 3px 4px;font-size:11px;line-height:1.2;text-align:center;color:#f4f7ff;background:linear-gradient(0deg,#0b1220ee,#0b122000);overflow-wrap:anywhere}.role-card.rarity-5 .role-portrait{background:linear-gradient(180deg,#6d5636,#2a2233)}.role-card.rarity-4 .role-portrait{background:linear-gradient(180deg,#4a3d63,#251f36)}.empty{grid-column:1/-1;padding:24px;text-align:center;color:#9dadc7}${eidolonCss}</style></head><body><main class="sheet"><header class="account-head">${avatar}<div class="account-info"><h1>${escape(title)}</h1><small>UID ${escape(data.uid)}${data.server ? ` \xB7 ${escape(serverName(data.server))}` : ""}</small></div>${count}</header><section class="role-grid">${cards}</section></main></body></html>`;
       return renderAccountHtml(ctx, html, ".sheet");
     },
     async renderRecordOverview(data, userAvatar) {
@@ -4845,12 +4987,12 @@ function createPanel(ctx) {
         weeklyCurrent ? `<div class="metric"><span>\u5386\u6218\u4F59\u54CD</span><b>${escape(weekly)}</b></div>` : "",
         cycleCurrent ? `<div class="metric"><span>\u5468\u671F\u79EF\u5206</span><b>${escape(cycle)}</b></div>` : ""
       ].filter(Boolean).join("");
-      const stamina = current !== "\u6682\u65E0\u6570\u636E" ? `<div class="stamina"><strong>${escape(value(current, max))}</strong><small>\u5F00\u62D3\u529B${reserve !== "0" ? ` \xB7 \u5907\u7528 ${escape(reserve)}` : ""}</small></div>` : "";
+      const stamina = current !== "\u6682\u65E0\u6570\u636E" ? `<div class="stamina"><strong>${escape(value(current, max))}</strong><div class="stamina-bar"><i style="width:${max && Number(max) > 0 ? Math.min(100, Math.round(Number(current) / Number(max) * 100)) : 0}%"></i></div><small>\u5F00\u62D3\u529B${reserve !== "0" ? ` \xB7 \u540E\u5907 ${escape(reserve)}` : ""}</small></div>` : "";
       const metricContent = stamina && rows ? `${stamina}<div class="metrics">${rows}</div>` : stamina || rows;
       const note = metricContent ? `<section class="note ${stamina && rows ? "" : "single"}">${metricContent}</section>` : "";
-      const challenges = challengeRows(data.challenges);
+      const challenges = challengeCards(data.challenges);
       const anomaly = anomalyCard(data.challenges?.anomaly);
-      const html = `<html><head><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0;padding:0;width:800px;background:#121826;color:#f5f7fb;font-family:Arial,'Microsoft YaHei',sans-serif}.overview{display:table;overflow:hidden;border:1px solid #39465d;border-radius:10px;background:#1b2537}.hero{min-height:150px;display:flex;align-items:center;gap:22px;padding:18px 26px;background:linear-gradient(100deg,#74604b,#323d50 68%,#202b40)}.account-avatar{width:104px;height:104px;border:3px solid #e7d49e;border-radius:50%;object-fit:cover;background:#263149}.identity{min-width:0}.nickname{font-size:34px;font-weight:600;overflow-wrap:anywhere}.nickname small{font-size:18px}.details{margin-top:8px;font-size:20px;color:#e3e8f2}.details span{margin-right:16px}.note{display:grid;grid-template-columns:minmax(180px,1fr) minmax(300px,1fr);gap:0;padding:20px 24px;background:#f1f0ed;color:#282a30}.note.single{grid-template-columns:1fr}.stamina{display:flex;flex-direction:column;justify-content:center;padding:4px 24px;border-right:1px dotted #aeb1b8}.note.single .stamina{border-right:0}.stamina strong{font-size:30px;color:#bd8732}.stamina small{margin-top:8px;color:#727780;font-size:15px}.metric{display:flex;justify-content:space-between;align-items:center;padding:13px 22px;border-bottom:1px solid #d8d8d6;font-size:19px}.metric b{font-size:22px}.metric:last-child{border-bottom:0}.challenge-list{padding:18px 24px 8px;background:#f1f0ed;color:#282a30;border-top:1px solid #d8d8d6}.challenge-list h2{margin:0 0 8px;font-size:21px}.challenge-row{display:grid;grid-template-columns:120px 1fr auto;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #d8d8d6}.challenge-row:last-child{border-bottom:0}.challenge-row strong{font-size:18px}.challenge-floor{font-size:17px;overflow-wrap:anywhere}.challenge-result{display:flex;flex-direction:column;align-items:flex-end;gap:3px}.stars{color:#d39a2d;font-size:23px;letter-spacing:2px;white-space:nowrap}.stars small{color:#737780;font-size:13px;letter-spacing:0}.extra-star{color:#9a7cff;font-style:normal;font-size:25px;margin-left:4px}.anomaly-card{margin:0;padding:18px 24px 20px;background:#f1f0ed;color:#282a30;border-top:1px solid #d8d8d6}.anomaly-row{display:grid;grid-template-columns:120px 1fr auto;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #d8d8d6}.anomaly-row strong{font-size:18px}.anomaly-season{font-size:17px}.anomaly-extra{font-size:14px;color:#737780}.anomaly-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.anomaly-grid>div{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:4px 10px;padding:12px 14px;background:#e7e5e2;border:1px solid #d0ceca;border-radius:8px}.anomaly-grid label{grid-column:1/-1;color:#737780;font-size:14px}.anomaly-grid strong{font-size:17px;overflow-wrap:anywhere}.anomaly-grid .stars{grid-column:1/-1}.mob-total{grid-column:1/-1;color:#bd8732;font-size:20px;font-weight:600}</style></head><body><main class="overview"><header class="hero">${avatar}<div class="identity"><div class="nickname">${escape(title)}${data.level ? ` <small>Lv.${escape(data.level)}</small>` : ""}</div><div class="details"><span>${escape(serverName(data.server))}</span> UID ${escape(data.uid)}</div></div></header>${note}${challenges}${anomaly}</main></body></html>`;
+      const html = `<html><head><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0;padding:0;width:800px;background:#121826;color:#f5f7fb;font-family:Arial,'Microsoft YaHei',sans-serif}.overview{display:table;overflow:hidden;border:1px solid #39465d;border-radius:10px;background:#1b2537}.hero{min-height:150px;display:flex;align-items:center;gap:22px;padding:18px 26px;background:linear-gradient(100deg,#74604b,#323d50 68%,#202b40)}.account-avatar{width:104px;height:104px;border:3px solid #e7d49e;border-radius:50%;object-fit:cover;background:#263149}.identity{min-width:0}.nickname{font-size:34px;font-weight:600;overflow-wrap:anywhere}.nickname small{font-size:18px}.details{margin-top:8px;font-size:20px;color:#e3e8f2}.details span{margin-right:16px}.note{display:grid;grid-template-columns:minmax(180px,1fr) minmax(300px,1fr);gap:0;padding:20px 24px;background:#f1f0ed;color:#282a30}.note.single{grid-template-columns:1fr}.stamina{display:flex;flex-direction:column;justify-content:center;padding:4px 24px;border-right:1px dotted #aeb1b8}.note.single .stamina{border-right:0}.stamina strong{font-size:30px;color:#bd8732}.stamina small{margin-top:8px;color:#727780;font-size:15px}.metric{display:flex;justify-content:space-between;align-items:center;padding:13px 22px;border-bottom:1px solid #d8d8d6;font-size:19px}.metric b{font-size:22px}.metric:last-child{border-bottom:0}.challenge-list{padding:18px 24px 8px;background:#f1f0ed;color:#282a30;border-top:1px solid #d8d8d6}.challenge-list h2{margin:0 0 8px;font-size:21px}.challenge-row{display:grid;grid-template-columns:120px 1fr auto;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #d8d8d6}.challenge-row:last-child{border-bottom:0}.challenge-row strong{font-size:18px}.challenge-floor{font-size:17px;overflow-wrap:anywhere}.challenge-result{display:flex;flex-direction:column;align-items:flex-end;gap:3px}.stars{color:#d39a2d;font-size:23px;letter-spacing:2px;white-space:nowrap}.stars small{color:#737780;font-size:13px;letter-spacing:0}.extra-star{color:#9a7cff;font-style:normal;font-size:25px;margin-left:4px}.anomaly-card{margin:0;padding:18px 24px 20px;background:#f1f0ed;color:#282a30;border-top:1px solid #d8d8d6}.anomaly-row{display:grid;grid-template-columns:120px 1fr auto;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #d8d8d6}.anomaly-row strong{font-size:18px}.anomaly-season{font-size:17px}.anomaly-extra{font-size:14px;color:#737780}.anomaly-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.anomaly-grid>div{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:4px 10px;padding:12px 14px;background:#e7e5e2;border:1px solid #d0ceca;border-radius:8px}.anomaly-grid label{grid-column:1/-1;color:#737780;font-size:14px}.anomaly-grid strong{font-size:17px;overflow-wrap:anywhere}.anomaly-grid .stars{grid-column:1/-1}.mob-total{grid-column:1/-1;color:#bd8732;font-size:20px;font-weight:600}body{background:#0f1522}.overview{background:#121a29;border-color:#2a3550}.hero{background:linear-gradient(105deg,#7a6448,#3d475e 60%,#1e2739);padding:20px 26px;min-height:0}.account-avatar{width:104px;height:104px;border-color:#e7d49e}.nickname{font-size:34px}.nickname small{font-size:18px;color:#ffe0a8}.details{font-size:19px}.details span{margin-right:18px}.note{background:#161f30;color:#e9eefb;border-top:1px solid #2a3550;grid-template-columns:minmax(230px,1fr) minmax(320px,1fr);gap:24px;padding:20px 26px}.note.single{grid-template-columns:1fr}.stamina{padding:0;border-right:0;gap:10px}.stamina strong{font-size:38px;color:#f3c46f}.stamina small{color:#8fa0b8;font-size:14px}.stamina-bar{height:8px;border-radius:999px;background:#2b3548;overflow:hidden}.stamina-bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#f3c46f,#e08b3a)}.metric{color:#b9c5da;font-size:17px;padding:8px 0;border-bottom:1px solid #24304a}.metric b{color:#eef3ff;font-size:19px}.challenge-list{background:transparent;color:#e9eefb;border-top:0;padding:16px 22px 6px}.challenge-list h2{color:#cdd8ec;font-size:18px;margin:2px 0 12px}.challenge-card{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:14px 18px;margin-bottom:10px;border:1px solid #2a3550;border-left:3px solid var(--accent);border-radius:12px;background:linear-gradient(90deg,var(--tint),#131b29 72%)}.challenge-info{display:flex;flex-direction:column;gap:5px;min-width:0}.challenge-info strong{font-size:19px;color:#fdfeff}.challenge-floor{font-size:14px;color:#9dadc7;overflow-wrap:anywhere}.challenge-battles{font-size:12px;color:#7b8aa3}.challenge-score{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none}.challenge-score .stars{display:flex;align-items:baseline;gap:3px}.challenge-score b{font-size:32px;line-height:1;color:#f6cf7a}.challenge-score i.star{font-style:normal;color:#f6cf7a;font-size:19px}.challenge-score i.extra{font-style:normal;color:#b48cff;font-size:17px}.challenge-score small{font-size:12px;color:#8b98ae}.challenge-score .none{font-size:14px;color:#7b8aa3}.anomaly-card{margin:0 22px 18px;padding:16px 18px;border:1px solid #3a2f57;border-radius:12px;background:linear-gradient(120deg,#241d3a,#131b29 72%)}.anomaly-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.anomaly-head strong{font-size:19px;color:#fdfeff}.anomaly-season{font-size:13px;color:#c1b2ea;background:#ffffff14;border-radius:999px;padding:3px 10px}.anomaly-battles{margin-left:auto;font-size:12px;color:#8b98ae}.anomaly-row{display:grid;grid-template-columns:98px minmax(0,1fr) auto;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #332b4d}.anomaly-head+.anomaly-row{border-top:0}.anomaly-label{font-size:14px;color:#a89ad4}.anomaly-name{font-size:15px;color:#eef3ff;overflow-wrap:anywhere}.anomaly-name small{display:block;font-size:12px;color:#8b98ae;margin-top:2px}.anomaly-row.boss .anomaly-name{font-size:16px}.anomaly-stars{font-size:22px;color:#f6cf7a;white-space:nowrap}.anomaly-stars b{font-weight:700}.anomaly-stars i{font-style:normal;margin-left:2px}.anomaly-stars.none{font-size:13px;color:#7b8aa3}.challenge-score .stars{display:flex;align-items:center;gap:3px}.challenge-score .star-mark{width:28px;height:28px}.challenge-score .extra-mark{width:24px;height:24px;margin-left:2px}.anomaly-stars .star-mark{width:22px;height:22px}.anomaly-stars .extra-mark{width:19px;height:19px;margin-left:2px}${starCss}</style></head><body><main class="overview"><header class="hero">${avatar}<div class="identity"><div class="nickname">${escape(title)}${data.level ? ` <small>Lv.${escape(data.level)}</small>` : ""}</div><div class="details"><span>${escape(serverName(data.server))}</span> UID ${escape(data.uid)}</div></div></header>${note}${challenges}${anomaly}</main></body></html>`;
       return renderAccountHtml(ctx, html, ".overview");
     },
     async save(role, title, summary, data) {
@@ -4882,21 +5024,25 @@ __name(createPanel, "createPanel");
 
 // src/automation.ts
 async function runAutoPassport(passport, roles, date, accounts, attempted, active, signRole, runCommunitySign) {
-  if (!passport.enabled || !passport.cookie || active.has(passport.id)) return;
+  const lines = [];
+  if (!passport.enabled || !passport.cookie || active.has(passport.id)) return lines;
   active.add(passport.id);
   try {
     for (const role of roles) {
       const previous = attempted.get(role.id);
       if (role.lastDay === date || previous?.date === date && previous.count >= 2) continue;
       const result = await signRole(role);
+      if (result.text) lines.push(result.text);
       attempted.set(role.id, { date, count: result.retry && previous?.date === date ? previous.count + 1 : result.retry ? 1 : 2 });
       if (passport.followMissions && passport.stoken && await accounts.markMissionDay(passport.platform, passport.userId, passport.ltuid, date, "follow")) {
-        await runCommunitySign(role);
+        const community = await runCommunitySign(role);
+        if (typeof community === "string" && community) lines.push(community);
       }
     }
   } finally {
     active.delete(passport.id);
   }
+  return lines;
 }
 __name(runAutoPassport, "runAutoPassport");
 
@@ -4936,15 +5082,19 @@ function createStaticCache(ctx) {
     }]);
   }
   __name(put, "put");
-  async function getOrFetch(id, fetcher) {
+  async function getOrFetch(id, fetcher, maxAge) {
+    const rows = maxAge === void 0 ? [] : await ctx.database.get("miyoushe_static_cache", { id });
     const cached = await get(id);
-    if (cached !== void 0) return cached;
+    if (cached !== void 0) {
+      const fetchedAt = Date.parse(String(rows[0]?.fetchedAt || ""));
+      if (maxAge === void 0 || !Number.isFinite(fetchedAt) || Date.now() - fetchedAt < maxAge) return cached;
+    }
     const running = pending.get(id);
     if (running) return running;
     const task = fetcher().then(async (result) => {
       await put(id, result.source, result.version, result.data);
       return result.data;
-    }).catch(() => void 0).finally(() => pending.delete(id));
+    }).catch(() => cached).finally(() => pending.delete(id));
     pending.set(id, task);
     return task;
   }
@@ -5026,6 +5176,15 @@ function apply(ctx, config) {
     return roles;
   }
   __name(queryRoles, "queryRoles");
+  async function resolveRole(owner, game, uid, missing, mismatch = missing) {
+    const roles = await queryRoles(owner, game);
+    if (!roles.length) return { error: missing };
+    if (uid === void 0) return { roles, role: roles.find((item) => item.current) || roles[0] };
+    if (!passportId.test(uid)) return { error: mismatch };
+    const role = roles.find((item) => item.uid === uid);
+    return role ? { roles, role } : { error: mismatch };
+  }
+  __name(resolveRole, "resolveRole");
   async function togglePassport(owner, first, second, kind) {
     const state = ["on", "off"].includes(first) ? first : second;
     const ltuid = ["on", "off"].includes(first) ? second : first;
@@ -5036,6 +5195,30 @@ function apply(ctx, config) {
     return { ltuid: rows[0].ltuid, state };
   }
   __name(togglePassport, "togglePassport");
+  async function resolvePassport(owner, value, usage, requires) {
+    if (value !== void 0 && !passportId.test(value)) return { error: usage };
+    const rows = (await accounts.passports(...owner)).filter((row) => !requires || row[requires]);
+    if (value) return rows.some((row) => row.ltuid === value) ? { ltuid: value } : { error: `\u672A\u627E\u5230\u901A\u884C\u8BC1 ${value}\u3002` };
+    if (!rows.length) return { error: requires === "stoken" ? "\u672A\u627E\u5230\u5DF2\u7ED1\u5B9A SToken \u7684\u901A\u884C\u8BC1\uFF0C\u8BF7\u5148\u79C1\u804A mys.qr \u626B\u7801\u767B\u5F55\u3002" : "\u5C1A\u672A\u7ED1\u5B9A\u901A\u884C\u8BC1\uFF0C\u8BF7\u5148\u79C1\u804A mys.qr \u626B\u7801\u767B\u5F55\u3002" };
+    if (rows.length > 1) return { error: `\u5B58\u5728\u591A\u4E2A\u901A\u884C\u8BC1\uFF0C\u8BF7\u6307\u5B9A\uFF1A${rows.map((row) => row.ltuid).join("\u3001")}\u3002` };
+    return { ltuid: rows[0].ltuid };
+  }
+  __name(resolvePassport, "resolvePassport");
+  async function notifyOwner(platform, userId, content) {
+    const bot = ctx.bots.find((bot2) => bot2.platform === platform && bot2.status === 1);
+    if (!bot) {
+      ctx.logger.warn(`\u6CA1\u6709\u5728\u7EBF\u7684 ${platform} \u673A\u5668\u4EBA\uFF0C\u7B7E\u5230\u7ED3\u679C\u672A\u80FD\u63A8\u9001\u3002`);
+      return false;
+    }
+    try {
+      await bot.sendPrivateMessage(userId, content);
+      return true;
+    } catch (error) {
+      ctx.logger.warn(`\u7B7E\u5230\u7ED3\u679C\u63A8\u9001\u5931\u8D25\uFF1A${error instanceof Error ? error.message : "\u672A\u77E5\u9519\u8BEF"}`);
+      return false;
+    }
+  }
+  __name(notifyOwner, "notifyOwner");
   function panelSummary(data) {
     return data.characters.map((character) => [
       `\u89D2\u8272\uFF1A${character.name}`,
@@ -5092,11 +5275,66 @@ function apply(ctx, config) {
     });
   }
   __name(refreshDevice, "refreshDevice");
+  const deviceRisk = /设备|风控|device|fingerprint|10034|10041/i;
+  const verificationCooldown = 10 * 60 * 1e3;
+  const verificationBlocked = /* @__PURE__ */ new Map();
+  function verificationLeft(ltuid) {
+    return Math.max(0, (verificationBlocked.get(ltuid) || 0) - Date.now());
+  }
+  __name(verificationLeft, "verificationLeft");
+  function noteVerification(value, ltuid) {
+    if (typeof value === "string" && /验证码|过于频繁/.test(value)) {
+      verificationBlocked.set(ltuid, Date.now() + verificationCooldown);
+      return `\u67E5\u8BE2\u5931\u8D25\uFF1A\u5E73\u53F0\u5224\u5B9A\u67E5\u8BE2\u8FC7\u4E8E\u9891\u7E41\uFF08\u8981\u9A8C\u8BC1\u7801\uFF09\uFF0C${Math.round(verificationCooldown / 6e4)} \u5206\u949F\u5185\u5148\u4E0D\u67E5\u4E86\uFF1B\u5728\u7C73\u6E38\u793E\u91CC\u624B\u52A8\u6253\u5F00\u4E00\u6B21\u6218\u7EE9\u53EF\u4EE5\u66F4\u5FEB\u89E3\u9664\u3002`;
+    }
+    return value;
+  }
+  __name(noteVerification, "noteVerification");
+  async function withCookie(owner, role, run, failed = (value) => typeof value === "string" && deviceRisk.test(value)) {
+    const left = verificationLeft(role.ltuid);
+    if (left > 0) return `\u67E5\u8BE2\u5931\u8D25\uFF1A\u8FD9\u4E00\u4F1A\u513F\u5E73\u53F0\u8981\u6C42\u9A8C\u8BC1\u7801\uFF0C\u7EA6 ${Math.ceil(left / 6e4)} \u5206\u949F\u540E\u518D\u8BD5\u3002`;
+    const attempt = /* @__PURE__ */ __name(() => accounts.use(...owner, role.ltuid, "ck", async (cookie) => run(cookie, await refreshDevice(owner[0], owner[1], role.ltuid, role.region))), "attempt");
+    const first = await attempt();
+    if (!failed(first)) return noteVerification(first, role.ltuid);
+    ctx.logger.warn(`\u901A\u884C\u8BC1 ${role.ltuid} \u7591\u4F3C\u89E6\u53D1\u8BBE\u5907\u98CE\u63A7\uFF0C\u5DF2\u91CD\u7F6E\u8BBE\u5907\u8D44\u6599\u5E76\u91CD\u8BD5\u4E00\u6B21\u3002`);
+    await accounts.setDevice(owner[0], owner[1], role.ltuid);
+    return noteVerification(await attempt(), role.ltuid);
+  }
+  __name(withCookie, "withCookie");
+  async function refreshPassport(platform, userId, ltuid) {
+    const row = await accounts.passport(platform, userId, ltuid);
+    if (!row?.stoken) return false;
+    const roles = (await accounts.roles(platform, userId)).filter((role) => role.ltuid === ltuid);
+    const overseas = roles.length ? !roles.some((role) => role.region.startsWith("cn_") || role.region.endsWith("_cn")) : false;
+    try {
+      const cookie = await accounts.use(platform, userId, ltuid, "stoken", (token) => client.exchangeCookie(token, ltuid, overseas ? "hk4e_global" : "hk4e_cn"));
+      return await accounts.saveCookie(platform, userId, ltuid, cookie);
+    } catch (error) {
+      ctx.logger.warn(`\u901A\u884C\u8BC1 ${ltuid} \u5237\u65B0 CK \u672A\u5B8C\u6210\uFF1A${error instanceof Error ? error.message : "\u672A\u77E5\u9519\u8BEF"}`);
+      return false;
+    }
+  }
+  __name(refreshPassport, "refreshPassport");
+  const refreshed = /* @__PURE__ */ new Map();
+  async function refreshOnce(platform, userId, ltuid, date) {
+    const key2 = `${platform}:${userId}:${ltuid}`;
+    if (refreshed.get(key2) === date) return false;
+    if (!await refreshPassport(platform, userId, ltuid)) return false;
+    refreshed.set(key2, date);
+    return true;
+  }
+  __name(refreshOnce, "refreshOnce");
   async function signRole(role) {
     if (running.has(role.id)) return { text: `${role.game} ${role.uid}\uFF1A\u6B63\u5728\u7B7E\u5230\u3002`, retry: false };
     running.add(role.id);
     try {
-      const result = await accounts.use(role.platform, role.userId, role.ltuid, "ck", async (cookie) => client.game(role, cookie, role.game, await refreshDevice(role.platform, role.userId, role.ltuid, role.region)));
+      const attempt = /* @__PURE__ */ __name(() => accounts.use(role.platform, role.userId, role.ltuid, "ck", async (cookie) => client.game(role, cookie, role.game, await refreshDevice(role.platform, role.userId, role.ltuid, role.region))), "attempt");
+      let result = await attempt();
+      if (!result.done && deviceRisk.test(result.text)) {
+        ctx.logger.warn(`\u901A\u884C\u8BC1 ${role.ltuid} \u7B7E\u5230\u7591\u4F3C\u89E6\u53D1\u8BBE\u5907\u98CE\u63A7\uFF0C\u5DF2\u91CD\u7F6E\u8BBE\u5907\u8D44\u6599\u5E76\u91CD\u8BD5\u4E00\u6B21\u3002`);
+        await accounts.setDevice(role.platform, role.userId, role.ltuid);
+        result = await attempt();
+      }
       if (result.done) await accounts.mark(role, day().date);
       return { text: `${role.game} ${role.uid}\uFF1A${result.text}`, retry: false };
     } catch {
@@ -5149,11 +5387,13 @@ function apply(ctx, config) {
       const { url, ticket } = await client.qrCreate();
       const qrMessage = await renderQr(ctx, url);
       await session.send(`${qrMessage}
-\u8BF7\u7528\u7C73\u6E38\u793E\u5B98\u65B9\u5BA2\u6237\u7AEF\u626B\u63CF\u5E76\u786E\u8BA4\uFF0C\u4E8C\u7EF4\u7801\u7EA6 100 \u79D2\u540E\u5931\u6548\u3002`);
+\u8BF7\u7528\u7C73\u6E38\u793E\u5B98\u65B9\u5BA2\u6237\u7AEF\u626B\u63CF\u5E76\u786E\u8BA4\uFF0C\u4E8C\u7EF4\u7801\u7EA6 3 \u5206\u949F\u5185\u6709\u6548\u3002`);
       let scanned = false;
-      for (let count = 0; count < 19; count++) {
+      for (let count = 0; count < 36; count++) {
         await new Promise((resolve) => setTimeout(resolve, 5e3));
         const result = await client.qrStatus(ticket);
+        if (result.retcode === -3501) return "\u4E8C\u7EF4\u7801\u5DF2\u5931\u6548\uFF0C\u8BF7\u91CD\u65B0\u53D1\u9001 mys.qr\u3002";
+        if (result.retcode === -3505) return "\u5DF2\u53D6\u6D88\u672C\u6B21\u626B\u7801\u767B\u5F55\u3002";
         if (result.retcode !== 0) {
           ctx.logger.warn(`\u626B\u7801\u72B6\u6001\u67E5\u8BE2\u5931\u8D25\uFF1Aretcode=${result.retcode} message=${result.message || "-"}`);
           return `\u626B\u7801\u72B6\u6001\u67E5\u8BE2\u5931\u8D25\uFF08${result.retcode}\uFF09\uFF1A${result.message || "\u8BF7\u91CD\u65B0\u53D1\u8D77\u3002"}`;
@@ -5173,7 +5413,12 @@ function apply(ctx, config) {
         const ltoken = await client.qrExchange(stoken, mid);
         const token = `stuid=${ltuid};stoken=${stoken};mid=${mid};ltoken=${ltoken};`;
         await accounts.saveToken(...owner, ltuid, token);
-        const cookie = await client.exchangeCookie(token, ltuid);
+        let cookie;
+        try {
+          cookie = await client.exchangeCookie(token, ltuid);
+        } catch (error) {
+          return `\u901A\u884C\u8BC1 ${ltuid} \u7684 SToken \u5DF2\u52A0\u5BC6\u4FDD\u5B58\uFF0C\u4F46\u6362 CK \u5931\u8D25\uFF1A${error instanceof Error ? error.message : "\u672A\u77E5\u9519\u8BEF"}\u3002\u7A0D\u540E\u53EF\u79C1\u804A mys.refresh ${ltuid} \u91CD\u8BD5\u3002`;
+        }
         const roles = await client.discover(cookie);
         if (!roles.length) {
           const previous = (await accounts.roles(...owner)).filter((role) => role.ltuid === ltuid && gameNames.includes(role.game)).map((role) => ({ game: role.game, uid: role.uid, region: role.region }));
@@ -5191,40 +5436,55 @@ function apply(ctx, config) {
       qrRunning.delete(ownerKey);
     }
   });
-  ctx.command("mys.refresh <ltuid:string>", "\u4F7F\u7528\u5DF2\u7ED1\u5B9A SToken \u5237\u65B0\u6E38\u620F CK").action(async ({ session }, ltuid) => {
+  ctx.command("mys.refresh [ltuid:string]", "\u4F7F\u7528\u5DF2\u7ED1\u5B9A SToken \u5237\u65B0\u6E38\u620F CK").action(async ({ session }, ltuid) => {
     if (!session) return;
     const owner = identity(session);
-    if (!owner || !passportId.test(ltuid || "")) return "\u7528\u6CD5\uFF1A\u79C1\u804A mys.refresh \u901A\u884C\u8BC1ID\u3002";
+    if (!owner) return "\u4EC5\u652F\u6301\u79C1\u804A\u3002";
+    const selected = await resolvePassport(owner, ltuid, "\u7528\u6CD5\uFF1A\u79C1\u804A mys.refresh [\u901A\u884C\u8BC1ID]\u3002", "stoken");
+    if ("error" in selected) return selected.error;
+    const id = selected.ltuid;
     try {
-      const roles = (await accounts.roles(...owner)).filter((role) => role.ltuid === ltuid);
-      const biz = roles.some((role) => role.region.startsWith("cn_") || role.region.endsWith("_cn")) ? "hk4e_cn" : "hk4e_global";
-      const cookie = await accounts.use(...owner, ltuid, "stoken", (token) => client.exchangeCookie(token, ltuid, biz));
+      const roles = (await accounts.roles(...owner)).filter((role) => role.ltuid === id);
+      const overseas = roles.length ? !roles.some((role) => role.region.startsWith("cn_") || role.region.endsWith("_cn")) : false;
+      const cookie = await accounts.use(...owner, id, "stoken", (token) => client.exchangeCookie(token, id, overseas ? "hk4e_global" : "hk4e_cn"));
       const discovered = await client.discover(cookie);
       if (!discovered.length) return "\u65B0 CK \u672A\u901A\u8FC7\u89D2\u8272\u9A8C\u8BC1\uFF0C\u65E7 CK \u4FDD\u6301\u4E0D\u53D8\u3002";
-      await accounts.save(...owner, ltuid, cookie, discovered);
-      return `\u901A\u884C\u8BC1 ${ltuid} \u7684 CK \u5DF2\u5237\u65B0\uFF0C\u89D2\u8272\u5217\u8868\u5DF2\u540C\u6B65\u3002`;
-    } catch {
-      return "\u5237\u65B0\u5931\u8D25\uFF0C\u539F CK \u4FDD\u6301\u4E0D\u53D8\uFF1B\u8BF7\u68C0\u67E5 SToken \u662F\u5426\u6709\u6548\u3002";
+      await accounts.save(...owner, id, cookie, discovered);
+      return `\u901A\u884C\u8BC1 ${id} \u7684 CK \u5DF2\u5237\u65B0\uFF0C\u89D2\u8272\u5217\u8868\u5DF2\u540C\u6B65\u3002`;
+    } catch (error) {
+      return `\u5237\u65B0\u5931\u8D25\uFF0C\u539F CK \u4FDD\u6301\u4E0D\u53D8\uFF1A${error instanceof Error ? error.message : "\u8BF7\u68C0\u67E5 SToken \u662F\u5426\u6709\u6548\u3002"}`;
     }
   });
-  ctx.command("mys.device.fp <ltuid:string>", "\u83B7\u53D6\u5E76\u4FDD\u5B58\u901A\u884C\u8BC1\u8BBE\u5907\u6307\u7EB9").action(async ({ session }, ltuid) => {
+  ctx.command("mys.diag", "\u81EA\u68C0 SToken \u6362 CK\u3001\u89D2\u8272\u53D1\u73B0\u4E0E\u793E\u533A\u767B\u5F55\u72B6\u6001").action(async ({ session }) => {
     if (!session) return;
     const owner = identity(session);
-    if (!owner || !passportId.test(ltuid || "")) return "\u7528\u6CD5\uFF1A\u79C1\u804A mys.device.fp \u901A\u884C\u8BC1ID\u3002";
-    try {
-      const roles = (await accounts.roles(...owner)).filter((role) => role.ltuid === ltuid);
-      const device = await accounts.device(...owner, ltuid, async (current) => {
-        const deviceId = current?.deviceId || (0, import_node_crypto5.randomUUID)().replace(/-/g, "");
-        const overseas = roles.length ? !(roles[0].region.startsWith("cn_") || roles[0].region.endsWith("_cn")) : false;
-        const fp = await accounts.use(...owner, ltuid, "ck", (cookie) => client.fingerprint(deviceId, overseas, cookie));
-        const next = { deviceId, deviceFp: fp };
-        await accounts.saveFingerprint(...owner, ltuid, next);
-        return next;
-      });
-      return device ? "\u8BBE\u5907\u6307\u7EB9\u5DF2\u52A0\u5BC6\u4FDD\u5B58\u5E76\u5173\u8054\u5230\u8BE5\u901A\u884C\u8BC1\u3002" : "\u83B7\u53D6\u8BBE\u5907\u6307\u7EB9\u5931\u8D25\u3002";
-    } catch {
-      return "\u8BBE\u5907\u6307\u7EB9\u83B7\u53D6\u5931\u8D25\uFF0C\u539F\u8BBE\u5907\u8D44\u6599\u4FDD\u6301\u4E0D\u53D8\u3002";
+    if (!owner) return "\u4EC5\u652F\u6301\u79C1\u804A\u3002";
+    const passports = await accounts.passports(...owner);
+    if (!passports.length) return "\u5C1A\u672A\u7ED1\u5B9A\u901A\u884C\u8BC1\u3002";
+    const output = [];
+    for (const row of passports) {
+      const roles = (await accounts.roles(...owner)).filter((role) => role.ltuid === row.ltuid);
+      const overseas = roles.length ? !roles.some((role) => role.region.startsWith("cn_") || role.region.endsWith("_cn")) : false;
+      const lines = [`\u901A\u884C\u8BC1 ${row.ltuid}\uFF1ACK ${row.cookie ? "\u6709" : "\u65E0"}\uFF0CSToken ${row.stoken ? "\u6709" : "\u65E0"}`];
+      if (row.stoken) {
+        try {
+          const cookie = await accounts.use(...owner, row.ltuid, "stoken", (token) => client.exchangeCookie(token, row.ltuid, overseas ? "hk4e_global" : "hk4e_cn"));
+          lines.push("  SToken \u6362 CK\uFF1A\u6210\u529F");
+          const discovered = await client.discover(cookie);
+          lines.push(`  CK \u67E5\u6E38\u620F\u89D2\u8272\uFF1A${discovered.length ? `${discovered.length} \u4E2A` : "\u672A\u8FD4\u56DE\u89D2\u8272"}`);
+        } catch (error) {
+          lines.push(`  SToken \u6362 CK\uFF1A\u5931\u8D25\uFF08${error instanceof Error ? error.message : "\u672A\u77E5\u9519\u8BEF"}\uFF09`);
+        }
+        try {
+          const status = await accounts.use(...owner, row.ltuid, "stoken", (token) => accounts.device(...owner, row.ltuid, (device) => client.forum(token, "gs", device)));
+          lines.push(`  \u793E\u533A\u767B\u5F55\uFF1A${status.text}`);
+        } catch {
+          lines.push("  \u793E\u533A\u767B\u5F55\uFF1A\u8BF7\u6C42\u5931\u8D25");
+        }
+      }
+      output.push(lines.join("\n"));
     }
+    return output.join("\n");
   });
   ctx.command("mys.token <credential:text>", "\u79C1\u804A\u7ED1\u5B9A\u901A\u884C\u8BC1 SToken").action(async ({ session }, credential) => {
     if (!session) return;
@@ -5247,26 +5507,38 @@ function apply(ctx, config) {
     return passports.length ? passports.map((row) => `${row.ltuid}\uFF08\u6E38\u620F\u81EA\u52A8${row.enabled ? "\u5F00\u542F" : "\u5173\u95ED"} / \u7C73\u6E38\u5E01\u5B9A\u65F6${row.communityEnabled ? "\u5F00\u542F" : "\u5173\u95ED"} / \u8DDF\u968F\u6E38\u620F${row.followMissions ? "\u5F00\u542F" : "\u5173\u95ED"}\uFF09
 ${roles.filter((role) => role.ltuid === row.ltuid).map((role) => `  ${role.game} ${role.uid} ${role.region}${role.current ? " \u5F53\u524D" : ""}`).join("\n")}`).join("\n") : "\u5C1A\u672A\u7ED1\u5B9A\u901A\u884C\u8BC1\u3002";
   });
-  ctx.command("mys.uid <game:string> <uid:string>", "\u5207\u6362\u5F53\u524D\u6E38\u620F UID").action(async ({ session }, game, uid) => {
+  ctx.command("mys.uid <game:string> [uid:string]", "\u5207\u6362\u5F53\u524D\u6E38\u620F UID").action(async ({ session }, game, uid) => {
     if (!session) return;
     const owner = identity(session);
-    if (!owner || !gameNames.includes(game) || !passportId.test(uid || "")) return "\u7528\u6CD5\uFF1A\u79C1\u804A mys.uid \u6E38\u620F\u4EE3\u53F7 UID\u3002";
+    if (!owner || !gameNames.includes(game)) return `\u7528\u6CD5\uFF1A\u79C1\u804A mys.uid \u6E38\u620F\u4EE3\u53F7 [UID]\uFF0C\u6E38\u620F\u4EE3\u53F7\uFF1A${gameNames.join("\u3001")}\u3002`;
+    const picked = await resolveRole(owner, game, uid, `\u6CA1\u6709\u5DF2\u7ED1\u5B9A\u7684 ${game} \u89D2\u8272\u3002`, "\u8BE5 UID \u4E0D\u5C5E\u4E8E\u4F60\u5DF2\u7ED1\u5B9A\u7684\u901A\u884C\u8BC1\u3002");
+    if ("error" in picked) return picked.error;
+    if (uid === void 0) {
+      const { roles } = picked;
+      if (roles.length === 1) return `${game} \u53EA\u6709 ${roles[0].uid} \u4E00\u4E2A\u89D2\u8272\uFF0C\u5DF2\u7ECF\u662F\u5F53\u524D UID\u3002`;
+      return `\u5B58\u5728\u591A\u4E2A ${game} \u89D2\u8272\uFF0C\u8BF7\u6307\u5B9A UID\uFF1A${roles.map((role) => `${role.uid}${role.current ? "\uFF08\u5F53\u524D\uFF09" : ""}`).join("\u3001")}\u3002`;
+    }
     return await accounts.choose(...owner, game, uid) ? `${game} \u5F53\u524D UID \u5DF2\u5207\u6362\u4E3A ${uid}\u3002` : "\u8BE5 UID \u4E0D\u5C5E\u4E8E\u4F60\u5DF2\u7ED1\u5B9A\u7684\u901A\u884C\u8BC1\u3002";
   });
-  ctx.command("mys.remove <ltuid:string>", "\u5220\u9664\u901A\u884C\u8BC1\u53CA\u5176\u6E38\u620F\u89D2\u8272").action(async ({ session }, ltuid) => {
+  ctx.command("mys.remove [ltuid:string]", "\u5220\u9664\u901A\u884C\u8BC1\u53CA\u5176\u6E38\u620F\u89D2\u8272").action(async ({ session }, ltuid) => {
     if (!session) return;
     const owner = identity(session);
-    if (!owner || !passportId.test(ltuid || "")) return "\u7528\u6CD5\uFF1A\u79C1\u804A mys.remove \u901A\u884C\u8BC1ID\u3002";
-    const roles = (await accounts.roles(...owner)).filter((role) => role.ltuid === ltuid);
-    if (!await accounts.remove(...owner, ltuid)) return "\u672A\u627E\u5230\u6E38\u620F CK\u3002";
+    if (!owner) return "\u4EC5\u652F\u6301\u79C1\u804A\u3002";
+    const selected = await resolvePassport(owner, ltuid, "\u7528\u6CD5\uFF1A\u79C1\u804A mys.remove [\u901A\u884C\u8BC1ID]\u3002");
+    if ("error" in selected) return selected.error;
+    const id = selected.ltuid;
+    const roles = (await accounts.roles(...owner)).filter((role) => role.ltuid === id);
+    if (!await accounts.remove(...owner, id)) return "\u672A\u627E\u5230\u6E38\u620F CK\u3002";
     await panel.remove(...owner, roles);
     return "\u6E38\u620F CK\u3001\u8BBE\u5907\u3001\u89D2\u8272\u53CA\u9762\u677F\u5FEB\u7167\u5DF2\u5220\u9664\uFF1B\u72EC\u7ACB\u7ED1\u5B9A\u7684 SToken \u4E0D\u53D7\u5F71\u54CD\u3002";
   });
-  ctx.command("mys.token.remove <ltuid:string>", "\u5220\u9664\u901A\u884C\u8BC1\u7684\u793E\u533A SToken").action(async ({ session }, ltuid) => {
+  ctx.command("mys.token.remove [ltuid:string]", "\u5220\u9664\u901A\u884C\u8BC1\u7684\u793E\u533A SToken").action(async ({ session }, ltuid) => {
     if (!session) return;
     const owner = identity(session);
-    if (!owner || !passportId.test(ltuid || "")) return "\u7528\u6CD5\uFF1A\u79C1\u804A mys.token.remove \u901A\u884C\u8BC1ID\u3002";
-    return await accounts.removeToken(...owner, ltuid) ? "SToken \u5DF2\u5220\u9664\uFF0C\u6E38\u620F CK \u4E0D\u53D7\u5F71\u54CD\u3002" : "\u672A\u627E\u5230\u8BE5 SToken\u3002";
+    if (!owner) return "\u4EC5\u652F\u6301\u79C1\u804A\u3002";
+    const selected = await resolvePassport(owner, ltuid, "\u7528\u6CD5\uFF1A\u79C1\u804A mys.token.remove [\u901A\u884C\u8BC1ID]\u3002", "stoken");
+    if ("error" in selected) return selected.error;
+    return await accounts.removeToken(...owner, selected.ltuid) ? "SToken \u5DF2\u5220\u9664\uFF0C\u6E38\u620F CK \u4E0D\u53D7\u5F71\u54CD\u3002" : "\u672A\u627E\u5230\u8BE5 SToken\u3002";
   });
   ctx.command("mys.auto <stateOrLtuid:string> [ltuidOrState:string]", "\u542F\u505C\u5F53\u524D\u901A\u884C\u8BC1\u6E38\u620F\u81EA\u52A8\u7B7E\u5230").action(async ({ session }, first, second) => {
     if (!session) return;
@@ -5295,18 +5567,6 @@ ${roles.filter((role) => role.ltuid === row.ltuid).map((role) => `  ${role.game}
     const { ltuid, state } = selected;
     return await accounts.setFollowMissions(...owner, ltuid, state === "on") ? `\u8DDF\u968F\u6E38\u620F\u7684\u793E\u533A\u7B7E\u5230\u5DF2${state === "on" ? "\u5F00\u542F\uFF0C\u72EC\u7ACB\u5B9A\u65F6\u5DF2\u5173\u95ED" : "\u5173\u95ED"}\u3002` : "\u672A\u627E\u5230\u8BE5\u901A\u884C\u8BC1\u7684 SToken\u3002";
   });
-  ctx.command("mys.device.bind <ltuid:string> <deviceId:string> <deviceFp:string>", "\u7ED1\u5B9A\u5F53\u524D\u901A\u884C\u8BC1\u7684\u8BBE\u5907\u8D44\u6599").action(async ({ session }, ltuid, deviceId, deviceFp) => {
-    if (!session) return;
-    const owner = identity(session);
-    if (!owner || !passportId.test(ltuid || "") || !/^[a-zA-Z0-9_-]{8,128}$/.test(deviceId || "") || !/^[a-zA-Z0-9_-]{8,128}$/.test(deviceFp || "")) return "\u7528\u6CD5\uFF1A\u79C1\u804A mys.device.bind \u901A\u884C\u8BC1ID \u8BBE\u5907ID \u8BBE\u5907\u6307\u7EB9\u3002";
-    return await accounts.setDevice(...owner, ltuid, { deviceId, deviceFp }) ? "\u8BBE\u5907\u8D44\u6599\u5DF2\u52A0\u5BC6\u7ED1\u5B9A\u5230\u901A\u884C\u8BC1\uFF0C\u4F9B\u6240\u5C5E\u89D2\u8272\u8BF7\u6C42\u590D\u7528\u3002\u8BF7\u5220\u9664\u539F\u59CB\u6D88\u606F\u3002" : "\u672A\u627E\u5230\u8BE5\u901A\u884C\u8BC1\u3002";
-  });
-  ctx.command("mys.device.remove <ltuid:string>", "\u5220\u9664\u901A\u884C\u8BC1\u7684\u8BBE\u5907\u8D44\u6599").action(async ({ session }, ltuid) => {
-    if (!session) return;
-    const owner = identity(session);
-    if (!owner || !passportId.test(ltuid || "")) return "\u7528\u6CD5\uFF1A\u79C1\u804A mys.device.remove \u901A\u884C\u8BC1ID\u3002";
-    return await accounts.setDevice(...owner, ltuid) ? "\u672C\u5730\u8BBE\u5907\u8D44\u6599\u5DF2\u5220\u9664\u3002" : "\u672A\u627E\u5230\u8BE5\u901A\u884C\u8BC1\u3002";
-  });
   ctx.command("mys.sign [game:string]", "\u4E3A\u81EA\u5DF1\u7684\u6240\u6709\u6E38\u620F\u89D2\u8272\u7B7E\u5230\uFF0C\u53EF\u9650\u5B9A\u6E38\u620F").action(async ({ session }, game) => {
     if (!session) return;
     const owner = identity(session);
@@ -5315,6 +5575,7 @@ ${roles.filter((role) => role.ltuid === row.ltuid).map((role) => `  ${role.game}
     const roles = (await accounts.roles(...owner)).filter((role) => !game || role.game === game);
     if (!roles.length) return "\u6CA1\u6709\u5DF2\u7ED1\u5B9A\u7684\u6E38\u620F\u89D2\u8272\u3002";
     const output = [];
+    for (const ltuid of new Set(roles.map((role) => role.ltuid))) await refreshOnce(owner[0], owner[1], ltuid, day().date);
     for (const role of roles) output.push((await signRole(role)).text);
     return output.join("\n");
   });
@@ -5341,53 +5602,87 @@ ${roles.filter((role) => role.ltuid === row.ltuid).map((role) => `  ${role.game}
     if (!session) return;
     const owner = identity(session, true);
     if (!owner || !Object.hasOwn(recordTypes, game) || !["1", "2", "3", void 0].includes(period)) return "\u7528\u6CD5\uFF1Amys.record \u6E38\u620F\u4EE3\u53F7 [\u7C7B\u578B] [UID] [1|2|3]\u3002";
-    const roles = await queryRoles(owner, game);
     if (["1", "2", "3"].includes(uid || "") && !period) {
       period = uid;
       uid = void 0;
     }
-    const role = uid ? roles.find((role2) => role2.uid === uid) : roles.find((role2) => role2.current) || roles[0];
-    if (!role) return "\u6CA1\u6709\u6B64\u6E38\u620F\u7684\u5F53\u524D UID \u6216\u6307\u5B9A UID \u672A\u7ED1\u5B9A\u3002";
+    const picked = await resolveRole(owner, game, uid, "\u6CA1\u6709\u6B64\u6E38\u620F\u7684\u5F53\u524D UID \u6216\u6307\u5B9A UID \u672A\u7ED1\u5B9A\u3002");
+    if ("error" in picked) return picked.error;
+    const role = picked.role;
     if (!Object.hasOwn(recordTypes[game], type)) return `\u53EF\u7528\u7C7B\u578B\uFF1A${Object.keys(recordTypes[game]).join("\u3001")}\u3002`;
     try {
       if (["gs", "sr"].includes(game) && ["panel", "overview"].includes(type)) {
-        const overview = await accounts.use(...owner, role.ltuid, "ck", async (cookie) => records.queryAccount(role, cookie, await refreshDevice(...owner, role.ltuid, role.region), type === "overview"));
+        const overview = await withCookie(owner, role, (cookie, device) => records.queryAccount(role, cookie, device, type === "overview"));
         if (typeof overview === "string") return overview;
         if (type === "panel") return await panel.renderAccount(overview, session.author.avatar || session.event.user?.avatar);
         if (game !== "sr") return formatAccountOverview(overview);
-        overview.stamina = await accounts.use(...owner, role.ltuid, "ck", async (cookie) => records.queryStamina(role, cookie, await refreshDevice(...owner, role.ltuid, role.region)));
+        if (!overview.detailsUnavailable) {
+          const stamina = await withCookie(owner, role, (cookie, device) => records.queryStamina(role, cookie, device));
+          if (typeof stamina !== "string") overview.stamina = stamina;
+        }
         return await panel.renderRecordOverview(overview, session.author.avatar || session.event.user?.avatar);
       }
-      return await accounts.use(...owner, role.ltuid, "ck", async (cookie) => records.query(role, cookie, type, period === "2" ? 2 : period === "3" ? 3 : 1, await refreshDevice(...owner, role.ltuid, role.region)));
+      return await withCookie(owner, role, (cookie, device) => records.query(role, cookie, type, period === "2" ? 2 : period === "3" ? 3 : 1, device));
     } catch (error) {
       return `\u8BB0\u5F55\u67E5\u8BE2\u5931\u8D25\uFF1A${error instanceof Error ? error.message : "\u8BF7\u68C0\u67E5\u51ED\u8BC1\u3001\u7F51\u7EDC\u4E0E\u6570\u636E\u516C\u5F00\u6743\u9650\u3002"}`;
     }
   });
-  ctx.command("mys.character <game:string> <character:string> [uid:string]", "\u67E5\u8BE2\u6307\u5B9A\u89D2\u8272\u7684\u8BE6\u7EC6\u9762\u677F").action(async ({ session }, game, character, uid) => {
+  const gameAlias = {
+    gs: "gs",
+    ys: "gs",
+    genshin: "gs",
+    \u539F\u795E: "gs",
+    sr: "sr",
+    hsr: "sr",
+    \u5D29\u94C1: "sr",
+    \u661F\u94C1: "sr",
+    \u661F\u7A79\u94C1\u9053: "sr"
+  };
+  ctx.command("mys.character <first:string> [second:string] [third:string]", "\u67E5\u8BE2\u89D2\u8272\u8BE6\u7EC6\u9762\u677F\uFF0C\u53EF\u7701\u7565\u6E38\u620F").action(async ({ session }, first, second, third) => {
     if (!session) return;
     const owner = identity(session, true);
-    if (!owner || !["gs", "sr"].includes(game) || !character?.trim()) return "\u7528\u6CD5\uFF1Amys.character gs|sr \u89D2\u8272\u540D [UID]\u3002";
-    const roles = await queryRoles(owner, game);
-    const role = uid ? roles.find((item) => item.uid === uid) : roles.find((item) => item.current) || roles[0];
-    if (!role) return "\u6CA1\u6709\u6B64\u6E38\u620F\u7684\u5F53\u524D UID \u6216\u6307\u5B9A UID \u672A\u7ED1\u5B9A\u3002";
-    try {
-      const structured = await accounts.use(...owner, role.ltuid, "ck", async (cookie) => records.queryPanel(role, cookie, await refreshDevice(...owner, role.ltuid, role.region), character.trim()));
-      if (typeof structured === "string") return structured;
-      const snapshot = await panel.save(role, `${game === "gs" ? "\u539F\u795E" : "\u661F\u7A79\u94C1\u9053"} ${character.trim()} \u89D2\u8272\u9762\u677F`, panelSummary(structured), structured);
-      return await panel.render(snapshot);
-    } catch (error) {
-      return `\u89D2\u8272\u9762\u677F\u67E5\u8BE2\u5931\u8D25\uFF1A${error instanceof Error ? error.message : "\u8BF7\u68C0\u67E5\u51ED\u8BC1\u3001\u7F51\u7EDC\u4E0E\u6570\u636E\u516C\u5F00\u6743\u9650\u3002"}`;
+    const usage = "\u7528\u6CD5\uFF1Amys.character \u89D2\u8272\u540D [UID]\uFF0C\u4E5F\u53EF\u5199\u6210 mys.character gs|sr \u89D2\u8272\u540D [UID]\u3002";
+    if (!owner || !first?.trim()) return usage;
+    const alias = gameAlias[first.trim().toLowerCase()];
+    const character = (alias ? second : first)?.trim();
+    const uid = alias ? third : second;
+    if (!character) return usage;
+    const candidates = [];
+    for (const game of alias ? [alias] : ["gs", "sr"]) {
+      const picked = await resolveRole(owner, game, uid, "");
+      if (!("error" in picked)) candidates.push({ game, role: picked.role });
     }
+    if (!candidates.length) return "\u6CA1\u6709\u6B64\u6E38\u620F\u7684\u5F53\u524D UID \u6216\u6307\u5B9A UID \u672A\u7ED1\u5B9A\u3002";
+    if (!alias && candidates.length > 1 && isStarRailCharacterName(character)) {
+      candidates.sort((a, b) => Number(b.game === "sr") - Number(a.game === "sr"));
+    }
+    let failure = "";
+    for (const { game, role } of candidates) {
+      try {
+        const structured = await withCookie(owner, role, (cookie, device) => records.queryPanel(role, cookie, device, character));
+        if (typeof structured === "string") {
+          failure = structured;
+          if (/未找到角色/.test(structured)) continue;
+          return structured;
+        }
+        const label = game === "gs" ? "\u539F\u795E" : "\u661F\u7A79\u94C1\u9053";
+        const snapshot = await panel.save(role, `${label} ${character} \u89D2\u8272\u9762\u677F`, panelSummary(structured), structured);
+        return await panel.render(snapshot);
+      } catch (error) {
+        return `\u89D2\u8272\u9762\u677F\u67E5\u8BE2\u5931\u8D25\uFF1A${error instanceof Error ? error.message : "\u8BF7\u68C0\u67E5\u51ED\u8BC1\u3001\u7F51\u7EDC\u4E0E\u6570\u636E\u516C\u5F00\u6743\u9650\u3002"}`;
+      }
+    }
+    return failure || "\u6CA1\u6709\u6B64\u6E38\u620F\u7684\u5F53\u524D UID \u6216\u6307\u5B9A UID \u672A\u7ED1\u5B9A\u3002";
   });
   ctx.command("mys.panel [game:string] [uid:string]", "\u67E5\u770B\u6E38\u620F\u8D26\u53F7\u5934\u50CF\u3001UID \u4E0E\u89D2\u8272\u7ACB\u7ED8\uFF0C\u9ED8\u8BA4\u661F\u7A79\u94C1\u9053").action(async ({ session }, game = "sr", uid) => {
     if (!session) return;
     const owner = identity(session, true);
     if (!owner || !["gs", "sr"].includes(game)) return "\u7528\u6CD5\uFF1Amys.panel [gs|sr] [UID]\u3002";
-    const roles = await queryRoles(owner, game);
-    const role = uid ? roles.find((role2) => role2.uid === uid) : roles.find((role2) => role2.current) || roles[0];
-    if (!role) return "\u6CA1\u6709\u5DF2\u7ED1\u5B9A\u7684\u6E38\u620F\u89D2\u8272\u3002";
+    const picked = await resolveRole(owner, game, uid, "\u6CA1\u6709\u5DF2\u7ED1\u5B9A\u7684\u6E38\u620F\u89D2\u8272\u3002");
+    if ("error" in picked) return picked.error;
+    const role = picked.role;
     try {
-      const overview = await accounts.use(...owner, role.ltuid, "ck", async (cookie) => records.queryAccount(role, cookie, await refreshDevice(...owner, role.ltuid, role.region)));
+      const overview = await withCookie(owner, role, (cookie, device) => records.queryAccount(role, cookie, device));
       if (typeof overview === "string") return overview;
       return await panel.renderAccount(overview, session.author.avatar || session.event.user?.avatar);
     } catch (error) {
@@ -5420,23 +5715,35 @@ ${roles.filter((role) => role.ltuid === row.ltuid).map((role) => `  ${role.game}
     try {
       for (const passport of await accounts.all()) {
         if (passport.enabled && passport.cookie) {
+          const refreshed2 = passport.stoken ? await refreshOnce(passport.platform, passport.userId, passport.ltuid, now.date) : false;
           const roles = (await accounts.roles(passport.platform, passport.userId)).filter((role) => role.ltuid === passport.ltuid);
-          await runAutoPassport(passport, roles, now.date, accounts, attempted, autoRunning, signRole, async (role) => {
+          const lines = await runAutoPassport(passport, roles, now.date, accounts, attempted, autoRunning, signRole, async (role) => {
             try {
-              await accounts.use(passport.platform, passport.userId, passport.ltuid, "stoken", (token) => accounts.device(passport.platform, passport.userId, passport.ltuid, (device) => client.forum(token, role.game, device)));
+              const result = await accounts.use(passport.platform, passport.userId, passport.ltuid, "stoken", (token) => accounts.device(passport.platform, passport.userId, passport.ltuid, (device) => client.forum(token, role.game, device)));
+              return `${role.game} \u793E\u533A\uFF1A${result.text}`;
             } catch {
               ctx.logger.warn("\u8DDF\u968F\u6A21\u5F0F\u793E\u533A\u7B7E\u5230\u672A\u5B8C\u6210\u3002");
+              return `${role.game} \u793E\u533A\uFF1A\u8BF7\u6C42\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5 SToken \u6216\u7F51\u7EDC\u3002`;
             }
           });
+          if (lines.length) {
+            const head = `\u81EA\u52A8\u7B7E\u5230\uFF08${now.date}\uFF09${refreshed2 ? "\n\u5DF2\u5148\u7528 SToken \u5237\u65B0 CK" : ""}`;
+            await notifyOwner(passport.platform, passport.userId, `${head}
+${lines.join("\n")}`);
+          }
         }
         if (passport.communityEnabled && !passport.followMissions && passport.stoken && !communityRunning.has(passport.id)) {
           communityRunning.add(passport.id);
           try {
             if (await accounts.markMissionDay(passport.platform, passport.userId, passport.ltuid, now.date, "scheduled")) {
-              await accounts.use(passport.platform, passport.userId, passport.ltuid, "stoken", (token) => accounts.device(passport.platform, passport.userId, passport.ltuid, (device) => client.forum(token, "gs", device)));
+              const result = await accounts.use(passport.platform, passport.userId, passport.ltuid, "stoken", (token) => accounts.device(passport.platform, passport.userId, passport.ltuid, (device) => client.forum(token, "gs", device)));
+              await notifyOwner(passport.platform, passport.userId, `\u793E\u533A\u5B9A\u65F6\u7B7E\u5230\uFF08${now.date}\uFF09
+${result.text}`);
             }
           } catch {
             ctx.logger.warn("\u72EC\u7ACB\u5B9A\u65F6\u793E\u533A\u7B7E\u5230\u672A\u5B8C\u6210\u3002");
+            await notifyOwner(passport.platform, passport.userId, `\u793E\u533A\u5B9A\u65F6\u7B7E\u5230\uFF08${now.date}\uFF09
+\u7B7E\u5230\u8BF7\u6C42\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5 SToken \u6216\u7F51\u7EDC\u3002`);
           } finally {
             communityRunning.delete(passport.id);
           }

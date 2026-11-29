@@ -124,6 +124,12 @@ export function createAccounts(ctx: Context, keyText: string) {
       }
       return newRoles
     },
+    async saveCookie(platform: string, userId: string, ltuid: string, cookie: string) {
+      const row = await passport(platform, userId, ltuid)
+      if (!row) return false
+      await ctx.database.set('miyoushe_passport', { id: row.id }, { cookie: seal(cookie, [platform, userId, ltuid, 'ck']) })
+      return true
+    },
     async saveToken(platform: string, userId: string, ltuid: string, token: string) {
       const row = await passport(platform, userId, ltuid)
       if (!row) {

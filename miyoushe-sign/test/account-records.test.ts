@@ -66,7 +66,7 @@ test('星铁账号概览读取角色立绘，且不请求挑战记录', async ()
   assert.match(output, /三月七/)
   assert.doesNotMatch(output, /等级|角色数|区服|挑战|星数/)
   assert.equal(result.game, 'sr')
-  assert.equal(result.characters[0].avatar, 'https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/image/character/8001_Splash.png')
+  assert.equal(result.characters[0].avatar, 'https://cdn.jsdelivr.net/gh/Mar-7th/StarRailRes@master/image/character_preview/8001.png')
   assert.equal(calls.filter(url => /\/challenge(?:_story|_boss|_peak)?$/.test(url.pathname)).length, 0)
 })
 
@@ -86,4 +86,21 @@ test('账号概览角色列表请求失败时仍保留账号身份信息', async
 
   assert.match(output, /昵称：测试开拓者/)
   assert.doesNotMatch(output, /等级|角色数|区服|挑战/)
+})
+
+test('星铁角色列表触发验证码时停止概览的后续记录请求', async () => {
+  const { records, calls } = setup(url => {
+    if (url.includes('/binding/api/')) return { retcode: 0, data: { list: [{ game_biz: 'hkrpg_cn', game_uid: sr.uid, region: sr.region }] } }
+    const endpoint = new URL(url).pathname.split('/').pop()
+    if (endpoint === 'index') return { retcode: 0, data: { role: { nickname: '受限开拓者', level: 70 } } }
+    if (endpoint === 'avatar') return { retcode: 10035 }
+    throw new Error(`不应继续请求：${url}`)
+  })
+
+  const result = await records.queryAccount(sr, 'cookie', undefined, true)
+  assert.equal(typeof result, 'object')
+  if (typeof result === 'string') throw new Error(result)
+  assert.equal(result.detailsUnavailable, true)
+  assert.equal(calls.some(url => url.pathname.includes('/challenge')), false)
+  assert.equal(calls.some(url => url.pathname.endsWith('/note')), false)
 })

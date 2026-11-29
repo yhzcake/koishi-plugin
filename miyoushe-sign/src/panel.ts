@@ -1,4 +1,5 @@
 import { Context, h } from 'koishi'
+import { starRow, starCss, eidolonCss } from './icons'
 import { GameRole } from './accounts'
 import { AccountOverview, PanelData, PanelCharacter, PanelRelic, PanelTrace } from './records'
 import type {} from 'koishi-plugin-puppeteer'
@@ -27,12 +28,6 @@ function challengeText(data: Record<string, unknown> | undefined, keys: string[]
   return recordValue(data, keys)
 }
 
-function stars(value: string | undefined, total = 3, extra = false) {
-  if (!value) return ''
-  const count = Math.max(0, Math.min(total, Number(value) || 0))
-  return `<span class="stars" aria-label="${escape(value)}星">${'★'.repeat(count)}${'☆'.repeat(total - count)}${extra ? '<i class="extra-star" title="星启模式">✦</i>' : ''}</span>`
-}
-
 function challengeFloor(data: Record<string, unknown>) {
   const details = Array.isArray(data.all_floor_detail) ? data.all_floor_detail.filter(item => item && typeof item === 'object') as Record<string, unknown>[] : []
   const maxFloor = challengeText(data, ['max_floor'])
@@ -51,19 +46,33 @@ function challengeFloor(data: Record<string, unknown>) {
   return name ? { name, score, star, extraStar } : undefined
 }
 
-function challengeRows(data: AccountOverview['challenges']) {
+const challengeThemes: [string, string, string, string][] = [
+  ['forgotten', '忘却之庭', '#a493e0', '#262040'],
+  ['fiction', '虚构叙事', '#7bb3e6', '#182636'],
+  ['apocalypse', '末日幻影', '#d79ccc', '#2e2133'],
+]
+
+function challengeCards(data: AccountOverview['challenges']) {
   if (!data) return ''
-  const items = [
-    ['forgotten', '忘却之庭'],
-    ['fiction', '虚构叙事'],
-    ['apocalypse', '末日幻影'],
-  ].map(([key, label]) => {
-    const floor = challengeFloor(data[key] || {})
-    if (!floor) return ''
-    const baseStars = stars(floor.star)
-    const extraStar = Number(floor.extraStar) > 0
-    const starDisplay = `<span class="stars" aria-label="${escape(floor.star || '0')}星${extraStar ? '，含星启星' : ''}">${baseStars.replace(/^<span[^>]*>|<\/span>$/g, '')}${extraStar ? '<i class="extra-star" title="星启模式">✦</i>' : ''}</span>`
-    return `<div class="challenge-row"><strong>${label}</strong><span class="challenge-floor">${escape(floor.name)}</span><span class="challenge-result">${starDisplay}${floor.score ? `<small>得分 ${escape(floor.score)}</small>` : ''}</span></div>`
+  const items = challengeThemes.map(([key, label, accent, tint]) => {
+    const raw = data[key]
+    if (!raw) return ''
+    const floor = challengeFloor(raw)
+    const name = floor?.name
+    const count = Number(floor?.star) || 0
+    const battles = recordValue(raw, ['total_battle_times', 'battle_times', 'battle_num', 'total_battle_num'])
+    const score = recordValue(raw, ['max_score']) || floor?.score
+    if (!name && !count) return ''
+    // 3 星是该关满星，出现第 4 颗即代表星启模式已通关。
+    const starText = count > 0
+      ? `<span class="stars">${starRow(count, count > 3)}</span>`
+      : '<span class="none">暂无战绩</span>'
+    return `<article class="challenge-card" style="--accent:${accent};--tint:${tint}">`
+      + `<div class="challenge-info"><strong>${label}</strong>`
+      + `<span class="challenge-floor">${name ? `最高关卡 · ${escape(name)}` : '暂无通关记录'}</span>`
+      + `${battles ? `<span class="challenge-battles">挑战 ${escape(battles)} 次</span>` : ''}</div>`
+      + `<div class="challenge-score">${starText}${score ? `<small>总分 ${escape(score)}</small>` : ''}</div>`
+      + '</article>'
   }).filter(Boolean).join('')
   return items ? `<section class="challenge-list"><h2>挑战记录</h2>${items}</section>` : ''
 }
@@ -76,18 +85,50 @@ function anomalyCard(data: Record<string, unknown> | undefined) {
   const group = peak.group && typeof peak.group === 'object' ? peak.group as Record<string, unknown> : undefined
   const bossInfo = peak.boss_info && typeof peak.boss_info === 'object' ? peak.boss_info as Record<string, unknown> : undefined
   const bossRecord = peak.boss_record && typeof peak.boss_record === 'object' ? peak.boss_record as Record<string, unknown> : undefined
-  const bossName = challengeText(bossInfo, ['name_mi18n', 'name'])
-  const bossStars = challengeText(peak, ['boss_stars']) || challengeText(bossRecord, ['star_num'])
-  const mobStars = challengeText(peak, ['mob_stars'])
-  const battle = challengeText(data.challenge_peak_best_record_brief as Record<string, unknown> | undefined, ['total_battle_num'])
-  if (!bossName && !bossStars && !mobStars && !battle) return ''
-  return `<section class="anomaly-card"><div class="anomaly-row"><strong>异相仲裁</strong><span class="anomaly-season">${escape(challengeText(group, ['name_mi18n', 'name']) || '本期')}</span><span class="anomaly-extra">${battle ? `挑战 ${escape(battle)} 次` : ''}</span></div><div class="anomaly-grid"><div><label>王棋</label><strong>${escape(bossName || '已记录')}</strong><span>${stars(bossStars, 3)}</span></div><div><label>骑士</label><strong>三关合计</strong><span class="mob-total">${escape(mobStars || '7')} 星</span></div></div></section>`
+  const mobs = Array.isArray(peak.mob_infos) ? peak.mob_infos : []
+  const mobRecords = Array.isArray(peak.mob_records) ? peak.mob_records : []
+  const brief = data.challenge_peak_best_record_brief && typeof data.challenge_peak_best_record_brief === 'object'
+    ? data.challenge_peak_best_record_brief as Record<string, unknown>
+    : undefined
+  if (!bossInfo && !mobs.length && !brief) return ''
+  const season = recordValue(group, ['name_mi18n', 'name']) || '本期'
+  const battles = recordValue(brief, ['total_battle_num'])
+  const badge = (stars: string | undefined) => {
+    const count = Number(stars) || 0
+    return count > 0
+      ? `<span class="anomaly-stars">${starRow(count, count > 3)}</span>`
+      : '<span class="anomaly-stars none">未通关</span>'
+  }
+  const bossStars = (bossRecord && bossRecord.has_challenge_record === true ? recordValue(bossRecord, ['star_num']) : undefined)
+    || (Number(recordValue(peak, ['boss_stars'])) > 0 ? recordValue(peak, ['boss_stars']) : undefined)
+  const mobStars = Number(recordValue(peak, ['mob_stars'])) > 0 ? recordValue(peak, ['mob_stars']) : undefined
+  const bossRow = bossInfo || bossStars
+    ? `<div class="anomaly-row boss"><span class="anomaly-label">王棋</span>`
+      + `<span class="anomaly-name">${escape(recordValue(bossInfo, ['name_mi18n', 'name']) || '暂无')}`
+      + `${recordValue(bossInfo, ['hard_mode_name_mi18n']) ? `<small>${escape(recordValue(bossInfo, ['hard_mode_name_mi18n'])!)}</small>` : ''}</span>`
+      + `${badge(bossStars)}</div>`
+    : ''
+  const knightRows = mobs.length
+    ? mobs.map((info, index) => {
+      const item = info && typeof info === 'object' ? info as Record<string, unknown> : {}
+      const record = mobRecords[index] && typeof mobRecords[index] === 'object' ? mobRecords[index] as Record<string, unknown> : undefined
+      const stars = record && record.has_challenge_record === true ? recordValue(record, ['star_num']) : undefined
+      return `<div class="anomaly-row"><span class="anomaly-label">${escape(recordValue(item, ['name']) || `骑士（${index + 1}）`)}</span>`
+        + `<span class="anomaly-name">${escape(recordValue(item, ['monster_name']) || '—')}</span>`
+        + `${badge(stars)}</div>`
+    }).join('')
+    : mobStars ? `<div class="anomaly-row"><span class="anomaly-label">骑士</span><span class="anomaly-name">三关合计</span>${badge(mobStars)}</div>` : ''
+  return `<article class="anomaly-card"><div class="anomaly-head"><strong>异相仲裁</strong>`
+    + `<span class="anomaly-season">${escape(season)}</span>`
+    + `${battles ? `<span class="anomaly-battles">挑战 ${escape(battles)} 次</span>` : ''}</div>`
+    + `${bossRow}${knightRows}</article>`
 }
 
 function serverName(region?: string) {
   const names: Record<string, string> = {
     prod_gf_cn: '星穹列车', prod_official_usa: 'America', prod_official_eur: 'Europe',
     prod_official_asia: 'Asia', prod_official_cht: 'TW/HK/MO',
+    cn_gf01: '天空岛', cn_qd01: '世界树', os_usa: 'America', os_euro: 'Europe', os_asia: 'Asia', os_cht: 'TW/HK/MO',
   }
   return region ? names[region] || region : '未知服务器'
 }
@@ -171,7 +212,7 @@ function characterHtml(character: PanelCharacter) {
   return `<section class="character">
     <div class="hero"><div class="portrait">${image(character.image || character.icon, 'character-image')}</div><div class="hero-info"><h2>${escape(character.name)}</h2><div class="tags">${character.level ? `<span>Lv.${escape(character.level)}</span>` : ''}${character.rank !== undefined ? `<span>星魂 ${escape(character.rank)}</span>` : ''}${character.rarity ? `<span>★${escape(character.rarity)}</span>` : ''}</div><div class="element">${character.elementIcon ? image(character.elementIcon, 'type-icon') : ''}${character.pathIcon ? image(character.pathIcon, 'type-icon') : ''}${escape([character.element, character.path].filter(Boolean).join(' · ') || '属性信息未知')}</div></div></div>
     <div class="block"><h3>光锥</h3>${cone}${character.lightCone?.stats?.length ? `<div class="cone-stats">${affixList(character.lightCone.stats)}</div>` : ''}</div><div class="block trace-block"><h3>行迹</h3>${traces}</div>
-    <div class="block"><h3>角色属性</h3><div class="source-note">${character.calculatedStats?.length ? '按米游社装备与行迹计算常驻属性；生命／攻击／防御＝角色与光锥白值之和×（1＋百分比加成）＋固定加成。' : '属性来自面板接口。'}</div><div class="stats">${stats}</div>${statDetails}</div>
+    <div class="block"><h3>角色属性</h3><div class="source-note">${character.statsFromApi ? '数值取自面板接口的成品属性，与游戏内一致；括注为基础值＋加成。' : character.calculatedStats?.length ? '按米游社装备与行迹计算常驻属性；生命／攻击／防御＝角色与光锥白值之和×（1＋百分比加成）＋固定加成。' : '属性来自面板接口。'}</div><div class="stats">${stats}</div>${statDetails}</div>
     <div class="block"><h3>遗器</h3>${scoreHtml(character.relicScore, true)}${character.relicScore ? '<div class="source-note">评分来源：fribbels hsr-optimizer · 有效词条为加权词条数，评分为该部位理论满值的百分比。</div>' : ''}<div class="relics">${relics}</div></div>
   </section>`
 }
@@ -235,14 +276,24 @@ export function createPanel(ctx: Context) {
   }, { primary: 'id' })
   return {
     async renderAccount(data: AccountOverview, userAvatar?: string) {
-      const characters = data.characters.length
-        ? data.characters.map(character => `<article class="character-card">${image(character.avatar, 'character-avatar')}<strong>${escape(character.name)}</strong></article>`).join('')
-        : '<div class="empty">暂无角色展示数据</div>'
       const avatar = image(data.avatar || (userAvatar ? userAvatar.replace(/^http:\/\//i, 'https://') : undefined), 'account-avatar')
       const title = data.nickname === '未知' ? `${data.game === 'gs' ? '原神' : '星穹铁道'}账号` : data.nickname
-      const html = `<html><head><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0;padding:14px;width:640px;background:#111827;color:#f5f7fb;font-family:Arial,'Microsoft YaHei',sans-serif}.sheet{padding:14px;border:1px solid #46536b;border-radius:12px;background:#1b2537}.account-head{display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid #46536b}.account-avatar{width:56px;height:56px;border-radius:50%;object-fit:cover;background:#263149;border:2px solid #7384a7}.account-info{min-width:0}.account-info h1{margin:0 0 4px;font-size:18px;overflow-wrap:anywhere}.account-info small{color:#aebbd2;font-size:10px}.character-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-top:12px}.character-card{overflow:hidden;border:1px solid #3a4862;border-radius:7px;background:#263149;text-align:center}.character-avatar{display:block;width:100%;aspect-ratio:3/4;object-fit:cover;background:#1b2537}.character-card strong{display:block;padding:5px 3px;font-size:10px;line-height:1.25;overflow-wrap:anywhere}.placeholder{display:flex;align-items:center;justify-content:center;color:#9caac2;font-size:10px}.empty{grid-column:1/-1;padding:20px;text-align:center;color:#aebbd2}</style></head><body><main class="sheet"><header class="account-head">${avatar}<div class="account-info"><h1>${escape(title)}</h1><small>UID ${escape(data.uid)}</small></div></header><section class="character-grid">${characters}</section></main></body></html>`
+      const cards = data.characters.length
+        ? data.characters.map(character => {
+          const rarity = Number(character.rarity) >= 5 ? 'rarity-5' : Number(character.rarity) === 4 ? 'rarity-4' : ''
+          const level = character.level ? `<span class="role-badge level">Lv.${escape(character.level)}</span>` : ''
+          const rank = character.rank !== undefined && character.rank !== '' ? `<span class="role-badge rank"><i class="eidolon-mark"></i>${escape(character.rank)}</span>` : ''
+          return `<article class="role-card ${rarity}"><div class="role-portrait">`
+            + image(character.avatar, 'role-avatar')
+            + `${level}${rank}<span class="role-name">${escape(character.name)}</span>`
+            + '</div></article>'
+        }).join('')
+        : '<div class="empty">暂无角色展示数据</div>'
+      const count = data.characters.length ? `<span class="role-count">${data.characters.length} 名角色</span>` : ''
+      const html = `<html><head><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0;padding:14px;width:920px;background:#0f1522;color:#eef3ff;font-family:Arial,'Microsoft YaHei',sans-serif}.sheet{padding:14px 16px 16px;border:1px solid #2a3550;border-radius:14px;background:#141d2c}.account-head{display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid #26324a}.account-avatar{width:56px;height:56px;border-radius:50%;object-fit:cover;border:2px solid #e7d49e;background:#263149}.account-avatar.placeholder{display:flex;align-items:center;justify-content:center;color:#9caac2;font-size:10px;text-align:center}.account-info{min-width:0}.account-info h1{margin:0 0 4px;font-size:19px;overflow-wrap:anywhere}.account-info small{color:#9dadc7;font-size:11px}.role-count{margin-left:auto;font-size:12px;color:#9dadc7;background:#ffffff10;border:1px solid #ffffff1c;border-radius:999px;padding:4px 12px;flex:none}.role-grid{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:7px;margin-top:12px}.role-card{position:relative;overflow:hidden;border:1px solid #2a3550;border-radius:8px;background:#1a2233}.role-portrait{position:relative;width:100%;aspect-ratio:3/4;background:linear-gradient(180deg,#35415c,#1c2537);overflow:hidden}.role-avatar{display:block;width:100%;height:100%;object-fit:cover}.role-avatar.placeholder{display:flex;align-items:center;justify-content:center;color:#8d9bb4;font-size:10px;text-align:center;width:100%;height:100%}.role-badge{position:absolute;top:3px;display:flex;align-items:center;font-size:10px;line-height:1.1;padding:2px 4px;border-radius:5px;background:#0b1220b3;border:1px solid #ffffff1f;color:#eef3ff;white-space:nowrap}.role-badge.level{left:3px}.role-badge.rank{right:3px;color:#ffd98a}.role-name{position:absolute;left:0;right:0;bottom:0;padding:11px 3px 4px;font-size:11px;line-height:1.2;text-align:center;color:#f4f7ff;background:linear-gradient(0deg,#0b1220ee,#0b122000);overflow-wrap:anywhere}.role-card.rarity-5 .role-portrait{background:linear-gradient(180deg,#6d5636,#2a2233)}.role-card.rarity-4 .role-portrait{background:linear-gradient(180deg,#4a3d63,#251f36)}.empty{grid-column:1/-1;padding:24px;text-align:center;color:#9dadc7}${eidolonCss}</style></head><body><main class="sheet"><header class="account-head">${avatar}<div class="account-info"><h1>${escape(title)}</h1><small>UID ${escape(data.uid)}${data.server ? ` · ${escape(serverName(data.server))}` : ''}</small></div>${count}</header><section class="role-grid">${cards}</section></main></body></html>`
       return renderAccountHtml(ctx, html, '.sheet')
     },
+
     async renderRecordOverview(data: AccountOverview, userAvatar?: string) {
       const avatar = image(data.avatar || (userAvatar ? userAvatar.replace(/^http:\/\//i, 'https://') : undefined), 'account-avatar')
       const title = data.nickname === '未知' ? '开拓者' : data.nickname
@@ -269,12 +320,12 @@ export function createPanel(ctx: Context) {
         weeklyCurrent ? `<div class="metric"><span>历战余响</span><b>${escape(weekly)}</b></div>` : '',
         cycleCurrent ? `<div class="metric"><span>周期积分</span><b>${escape(cycle)}</b></div>` : '',
       ].filter(Boolean).join('')
-      const stamina = current !== '暂无数据' ? `<div class="stamina"><strong>${escape(value(current, max))}</strong><small>开拓力${reserve !== '0' ? ` · 备用 ${escape(reserve)}` : ''}</small></div>` : ''
+      const stamina = current !== '暂无数据' ? `<div class="stamina"><strong>${escape(value(current, max))}</strong><div class="stamina-bar"><i style="width:${max && Number(max) > 0 ? Math.min(100, Math.round(Number(current) / Number(max) * 100)) : 0}%"></i></div><small>开拓力${reserve !== '0' ? ` · 后备 ${escape(reserve)}` : ''}</small></div>` : ''
       const metricContent = stamina && rows ? `${stamina}<div class="metrics">${rows}</div>` : stamina || rows
       const note = metricContent ? `<section class="note ${stamina && rows ? '' : 'single'}">${metricContent}</section>` : ''
-      const challenges = challengeRows(data.challenges)
+      const challenges = challengeCards(data.challenges)
       const anomaly = anomalyCard(data.challenges?.anomaly)
-      const html = `<html><head><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0;padding:0;width:800px;background:#121826;color:#f5f7fb;font-family:Arial,'Microsoft YaHei',sans-serif}.overview{display:table;overflow:hidden;border:1px solid #39465d;border-radius:10px;background:#1b2537}.hero{min-height:150px;display:flex;align-items:center;gap:22px;padding:18px 26px;background:linear-gradient(100deg,#74604b,#323d50 68%,#202b40)}.account-avatar{width:104px;height:104px;border:3px solid #e7d49e;border-radius:50%;object-fit:cover;background:#263149}.identity{min-width:0}.nickname{font-size:34px;font-weight:600;overflow-wrap:anywhere}.nickname small{font-size:18px}.details{margin-top:8px;font-size:20px;color:#e3e8f2}.details span{margin-right:16px}.note{display:grid;grid-template-columns:minmax(180px,1fr) minmax(300px,1fr);gap:0;padding:20px 24px;background:#f1f0ed;color:#282a30}.note.single{grid-template-columns:1fr}.stamina{display:flex;flex-direction:column;justify-content:center;padding:4px 24px;border-right:1px dotted #aeb1b8}.note.single .stamina{border-right:0}.stamina strong{font-size:30px;color:#bd8732}.stamina small{margin-top:8px;color:#727780;font-size:15px}.metric{display:flex;justify-content:space-between;align-items:center;padding:13px 22px;border-bottom:1px solid #d8d8d6;font-size:19px}.metric b{font-size:22px}.metric:last-child{border-bottom:0}.challenge-list{padding:18px 24px 8px;background:#f1f0ed;color:#282a30;border-top:1px solid #d8d8d6}.challenge-list h2{margin:0 0 8px;font-size:21px}.challenge-row{display:grid;grid-template-columns:120px 1fr auto;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #d8d8d6}.challenge-row:last-child{border-bottom:0}.challenge-row strong{font-size:18px}.challenge-floor{font-size:17px;overflow-wrap:anywhere}.challenge-result{display:flex;flex-direction:column;align-items:flex-end;gap:3px}.stars{color:#d39a2d;font-size:23px;letter-spacing:2px;white-space:nowrap}.stars small{color:#737780;font-size:13px;letter-spacing:0}.extra-star{color:#9a7cff;font-style:normal;font-size:25px;margin-left:4px}.anomaly-card{margin:0;padding:18px 24px 20px;background:#f1f0ed;color:#282a30;border-top:1px solid #d8d8d6}.anomaly-row{display:grid;grid-template-columns:120px 1fr auto;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #d8d8d6}.anomaly-row strong{font-size:18px}.anomaly-season{font-size:17px}.anomaly-extra{font-size:14px;color:#737780}.anomaly-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.anomaly-grid>div{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:4px 10px;padding:12px 14px;background:#e7e5e2;border:1px solid #d0ceca;border-radius:8px}.anomaly-grid label{grid-column:1/-1;color:#737780;font-size:14px}.anomaly-grid strong{font-size:17px;overflow-wrap:anywhere}.anomaly-grid .stars{grid-column:1/-1}.mob-total{grid-column:1/-1;color:#bd8732;font-size:20px;font-weight:600}</style></head><body><main class="overview"><header class="hero">${avatar}<div class="identity"><div class="nickname">${escape(title)}${data.level ? ` <small>Lv.${escape(data.level)}</small>` : ''}</div><div class="details"><span>${escape(serverName(data.server))}</span> UID ${escape(data.uid)}</div></div></header>${note}${challenges}${anomaly}</main></body></html>`
+      const html = `<html><head><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0;padding:0;width:800px;background:#121826;color:#f5f7fb;font-family:Arial,'Microsoft YaHei',sans-serif}.overview{display:table;overflow:hidden;border:1px solid #39465d;border-radius:10px;background:#1b2537}.hero{min-height:150px;display:flex;align-items:center;gap:22px;padding:18px 26px;background:linear-gradient(100deg,#74604b,#323d50 68%,#202b40)}.account-avatar{width:104px;height:104px;border:3px solid #e7d49e;border-radius:50%;object-fit:cover;background:#263149}.identity{min-width:0}.nickname{font-size:34px;font-weight:600;overflow-wrap:anywhere}.nickname small{font-size:18px}.details{margin-top:8px;font-size:20px;color:#e3e8f2}.details span{margin-right:16px}.note{display:grid;grid-template-columns:minmax(180px,1fr) minmax(300px,1fr);gap:0;padding:20px 24px;background:#f1f0ed;color:#282a30}.note.single{grid-template-columns:1fr}.stamina{display:flex;flex-direction:column;justify-content:center;padding:4px 24px;border-right:1px dotted #aeb1b8}.note.single .stamina{border-right:0}.stamina strong{font-size:30px;color:#bd8732}.stamina small{margin-top:8px;color:#727780;font-size:15px}.metric{display:flex;justify-content:space-between;align-items:center;padding:13px 22px;border-bottom:1px solid #d8d8d6;font-size:19px}.metric b{font-size:22px}.metric:last-child{border-bottom:0}.challenge-list{padding:18px 24px 8px;background:#f1f0ed;color:#282a30;border-top:1px solid #d8d8d6}.challenge-list h2{margin:0 0 8px;font-size:21px}.challenge-row{display:grid;grid-template-columns:120px 1fr auto;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #d8d8d6}.challenge-row:last-child{border-bottom:0}.challenge-row strong{font-size:18px}.challenge-floor{font-size:17px;overflow-wrap:anywhere}.challenge-result{display:flex;flex-direction:column;align-items:flex-end;gap:3px}.stars{color:#d39a2d;font-size:23px;letter-spacing:2px;white-space:nowrap}.stars small{color:#737780;font-size:13px;letter-spacing:0}.extra-star{color:#9a7cff;font-style:normal;font-size:25px;margin-left:4px}.anomaly-card{margin:0;padding:18px 24px 20px;background:#f1f0ed;color:#282a30;border-top:1px solid #d8d8d6}.anomaly-row{display:grid;grid-template-columns:120px 1fr auto;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #d8d8d6}.anomaly-row strong{font-size:18px}.anomaly-season{font-size:17px}.anomaly-extra{font-size:14px;color:#737780}.anomaly-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:12px}.anomaly-grid>div{display:grid;grid-template-columns:auto 1fr;align-items:center;gap:4px 10px;padding:12px 14px;background:#e7e5e2;border:1px solid #d0ceca;border-radius:8px}.anomaly-grid label{grid-column:1/-1;color:#737780;font-size:14px}.anomaly-grid strong{font-size:17px;overflow-wrap:anywhere}.anomaly-grid .stars{grid-column:1/-1}.mob-total{grid-column:1/-1;color:#bd8732;font-size:20px;font-weight:600}body{background:#0f1522}.overview{background:#121a29;border-color:#2a3550}.hero{background:linear-gradient(105deg,#7a6448,#3d475e 60%,#1e2739);padding:20px 26px;min-height:0}.account-avatar{width:104px;height:104px;border-color:#e7d49e}.nickname{font-size:34px}.nickname small{font-size:18px;color:#ffe0a8}.details{font-size:19px}.details span{margin-right:18px}.note{background:#161f30;color:#e9eefb;border-top:1px solid #2a3550;grid-template-columns:minmax(230px,1fr) minmax(320px,1fr);gap:24px;padding:20px 26px}.note.single{grid-template-columns:1fr}.stamina{padding:0;border-right:0;gap:10px}.stamina strong{font-size:38px;color:#f3c46f}.stamina small{color:#8fa0b8;font-size:14px}.stamina-bar{height:8px;border-radius:999px;background:#2b3548;overflow:hidden}.stamina-bar i{display:block;height:100%;border-radius:999px;background:linear-gradient(90deg,#f3c46f,#e08b3a)}.metric{color:#b9c5da;font-size:17px;padding:8px 0;border-bottom:1px solid #24304a}.metric b{color:#eef3ff;font-size:19px}.challenge-list{background:transparent;color:#e9eefb;border-top:0;padding:16px 22px 6px}.challenge-list h2{color:#cdd8ec;font-size:18px;margin:2px 0 12px}.challenge-card{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:14px 18px;margin-bottom:10px;border:1px solid #2a3550;border-left:3px solid var(--accent);border-radius:12px;background:linear-gradient(90deg,var(--tint),#131b29 72%)}.challenge-info{display:flex;flex-direction:column;gap:5px;min-width:0}.challenge-info strong{font-size:19px;color:#fdfeff}.challenge-floor{font-size:14px;color:#9dadc7;overflow-wrap:anywhere}.challenge-battles{font-size:12px;color:#7b8aa3}.challenge-score{display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex:none}.challenge-score .stars{display:flex;align-items:baseline;gap:3px}.challenge-score b{font-size:32px;line-height:1;color:#f6cf7a}.challenge-score i.star{font-style:normal;color:#f6cf7a;font-size:19px}.challenge-score i.extra{font-style:normal;color:#b48cff;font-size:17px}.challenge-score small{font-size:12px;color:#8b98ae}.challenge-score .none{font-size:14px;color:#7b8aa3}.anomaly-card{margin:0 22px 18px;padding:16px 18px;border:1px solid #3a2f57;border-radius:12px;background:linear-gradient(120deg,#241d3a,#131b29 72%)}.anomaly-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}.anomaly-head strong{font-size:19px;color:#fdfeff}.anomaly-season{font-size:13px;color:#c1b2ea;background:#ffffff14;border-radius:999px;padding:3px 10px}.anomaly-battles{margin-left:auto;font-size:12px;color:#8b98ae}.anomaly-row{display:grid;grid-template-columns:98px minmax(0,1fr) auto;align-items:center;gap:12px;padding:10px 0;border-top:1px solid #332b4d}.anomaly-head+.anomaly-row{border-top:0}.anomaly-label{font-size:14px;color:#a89ad4}.anomaly-name{font-size:15px;color:#eef3ff;overflow-wrap:anywhere}.anomaly-name small{display:block;font-size:12px;color:#8b98ae;margin-top:2px}.anomaly-row.boss .anomaly-name{font-size:16px}.anomaly-stars{font-size:22px;color:#f6cf7a;white-space:nowrap}.anomaly-stars b{font-weight:700}.anomaly-stars i{font-style:normal;margin-left:2px}.anomaly-stars.none{font-size:13px;color:#7b8aa3}.challenge-score .stars{display:flex;align-items:center;gap:3px}.challenge-score .star-mark{width:28px;height:28px}.challenge-score .extra-mark{width:24px;height:24px;margin-left:2px}.anomaly-stars .star-mark{width:22px;height:22px}.anomaly-stars .extra-mark{width:19px;height:19px;margin-left:2px}${starCss}</style></head><body><main class="overview"><header class="hero">${avatar}<div class="identity"><div class="nickname">${escape(title)}${data.level ? ` <small>Lv.${escape(data.level)}</small>` : ''}</div><div class="details"><span>${escape(serverName(data.server))}</span> UID ${escape(data.uid)}</div></div></header>${note}${challenges}${anomaly}</main></body></html>`
       return renderAccountHtml(ctx, html, '.overview')
     },
     async save(role: GameRole, title: string, summary: string, data?: PanelData) {

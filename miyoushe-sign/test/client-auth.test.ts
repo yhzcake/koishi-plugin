@@ -20,15 +20,16 @@ const cnRole = { game_biz: 'hkrpg_cn', game_uid: '200', region: 'prod_gf_cn' }
 const osRole = { game_biz: 'hkrpg_global', game_uid: '300', region: 'prod_official_usa' }
 const listed = (list: unknown[]): Result => ({ retcode: 0, data: { list } })
 
-test('扫码换取的 ltoken 完整保留并用于 records，不凭空生成 v2 字段', async () => {
+test('扫码换取 LToken 用 dst_token_type 2，换 CK 用 dst_token_type 4', async () => {
   const { client, calls } = mockClient((url, options) => {
     if (url.includes('/exchange')) {
-      assert.deepEqual(options.data, { src_token: { token: 'test-stoken', token_type: 1 }, mid: 'test-mid', dst_token_type: 4 })
-      return { retcode: 0, data: { token: { token: 'test-ltoken==' } } }
-    }
-    if (url.includes('getCookieAccountInfoBySToken')) {
-      assert.equal(options.headers.Cookie, secret)
-      return { retcode: 0, data: { cookie_token: 'test-cookie==' } }
+      const body = options.data as { src_token: { token: string; token_type: number }; mid: string; dst_token_type: number }
+      assert.equal(body.src_token.token, 'test-stoken')
+      assert.equal(body.src_token.token_type, 1)
+      assert.equal(body.mid, 'test-mid')
+      return body.dst_token_type === 2
+        ? { retcode: 0, data: { token: { token: 'test-ltoken==' } } }
+        : { retcode: 0, data: { token: { token: 'test-cookie==' } } }
     }
     assert.equal(options.headers.Cookie, 'ltoken=test-ltoken==;ltuid=123;cookie_token=test-cookie==;account_id=123;')
     return { retcode: -10001, message: 'login expired' }
@@ -41,6 +42,16 @@ test('扫码换取的 ltoken 完整保留并用于 records，不凭空生成 v2 
   assert.equal(result.retcode, -10001)
   assert.equal(calls.length, 3)
   assert.ok(calls.every(call => !/test-stoken|test-ltoken|test-cookie|test-mid/.test(call.url)))
+})
+
+test('换 CK 优先走 exchange，旧接口返回 -464 时不再依赖它', async () => {
+  const { client, calls } = mockClient(url => url.includes('/exchange')
+    ? { retcode: 0, data: { token: { token: 'test-cookie' } } }
+    : { retcode: -464, message: '请使用最新版本产品/链接以获得更佳体验' })
+  const cookie = await client.exchangeCookie(secret, '123')
+  assert.equal(cookie, 'ltoken=test-ltoken==;ltuid=123;cookie_token=test-cookie;account_id=123;')
+  assert.equal(calls.length, 1)
+  assert.match(calls[0].url, /ma-cn-session\/app\/exchange$/)
 })
 
 test('换 CK 保留已有 v2 LToken 和配套 mid，不改写成传统字段', async () => {
@@ -92,7 +103,8 @@ test('换 CK 拒绝错误响应及可注入 Cookie 的 token，且不重试', as
   ]) {
     const { client, calls } = mockClient(() => response)
     await assert.rejects(client.exchangeCookie(secret, '123'), /CK 换取失败/)
-    assert.equal(calls.length, 1)
+    assert.equal(calls.length, 2)
+    assert.equal(new Set(calls.map(call => call.url)).size, 2)
   }
 })
 

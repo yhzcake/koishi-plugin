@@ -11,26 +11,30 @@
 私聊命令：
 
 - `mys.bind Cookie`：验证完整 CK，查询通行证下的游戏角色并自动保存各游戏 UID、区服；不需要填写槽位、游戏或区服。自动签到默认关闭。
-- `mys.qr`：私聊生成扫码登录链接，参考 YunZaiBot 轮询扫码状态；检测到已扫描后提示确认，确认后换取并加密保存 CK、SToken，约 100 秒后超时。
-- `mys.token SToken-Cookie`：提交 `stuid;stoken;ltoken`，可独立于 CK 加密绑定。
-- `mys.refresh 通行证ID`：使用已绑定的有效 SToken 换取 CK，角色列表验证成功后才替换旧 CK。
+- `mys.qr`：私聊生成扫码登录链接，参考 YunZaiBot 轮询扫码状态；检测到已扫描后提示确认，确认后换取并加密保存 CK、SToken，约 3 分钟后超时。确认后若 SToken 已保存但换 CK 失败，会明确提示失败原因，可稍后用 `mys.refresh` 重试。
+- `mys.token SToken-Cookie`：提交 `stuid;stoken;ltoken`，可独立于 CK 加密绑定。换 CK 需要 `mid`，缺少时会提示重新扫码或补上 `mid` 字段。
+- `mys.refresh [通行证ID]`：使用已绑定的有效 SToken 换取 CK，角色列表验证成功后才替换旧 CK。省略通行证 ID 时自动使用发送者唯一绑定的通行证，存在多份时才需要指定。
+- `mys.diag`：逐个通行证自检“SToken 换 CK / CK 查角色 / 社区登录状态”，只输出结果与错误信息，不输出任何凭证；排查登录问题时先跑它。
 - `mys.accounts`：查看自己的通行证、游戏角色和每游戏当前 UID，不展示凭证。
-- `mys.uid 游戏代号 UID`：切换该游戏的当前 UID。
+- `mys.uid 游戏代号 [UID]`：切换该游戏的当前 UID；省略 UID 时若只有一份角色会直接说明，多份时列出可选项。
 - `mys.sign [游戏代号]`：手动签到自己的全部游戏角色，可只签到指定游戏。
 - `mys.community [分区代号|all]`：手动签到米游社社区，默认原神分区；`all` 为全部已知分区。
 - 社区签到仅通过 `mys.community [分区代号|all]` 执行，不再执行浏览帖子、点赞或分享任务，降低账号风控风险。
 - `mys.auto on|off [通行证ID]`：启停游戏自动签到；仅绑定一个 CK 时可省略 ID，也兼容旧语法 `mys.auto 通行证ID on|off`。
 - `mys.community.auto on|off [通行证ID]`：启停独立定时社区签到；仅绑定一个 SToken 时可省略 ID，开启时会关闭跟随模式，也兼容旧语法。
 - `mys.community.follow on|off [通行证ID]`：启停跟随游戏自动签到的社区签到；仅绑定一个 SToken 时可省略 ID，开启时自动关闭独立定时社区签到，需同时开启游戏自动签到，也兼容旧语法。
-- `mys.remove 通行证ID`：删除游戏 CK、设备及角色，不删除 SToken。
-- `mys.token.remove 通行证ID`：单独删除 SToken，不删除游戏 CK。
-- `mys.device.bind 通行证ID 设备ID 设备指纹`：加密保存通行证设备资料，供所属游戏角色复用；不等于官方远端绑定。
-- `mys.device.fp 通行证ID`：向设备指纹接口申请并加密保存指纹；自动获取的指纹按七天有效期复用。并非远端设备登录或保存。
-- `mys.device.remove 通行证ID`：删除本地设备资料，不等于官方远端解绑。
+- `mys.remove [通行证ID]`：删除游戏 CK、设备及角色，不删除 SToken。
+- `mys.token.remove [通行证ID]`：单独删除 SToken，不删除游戏 CK。
+- 设备指纹完全由插件内部管理：首次查询时自动生成设备 ID 并向设备指纹接口申请指纹，加密保存在通行证上、7 天内复用；过期自动续期，遇到设备风控类错误会丢弃旧资料并自动重试一次。不再提供手动绑定或删除设备资料的命令。
+- 以上带 `[通行证ID]` 的命令在发送者只绑定了一个通行证时都可以省略 ID，存在多份时会列出可选的通行证。
+- `mys.record` / `mys.panel` / `mys.character` 的 UID 解析也走同一套规则：省略时使用该游戏的当前角色，显式 UID 必须是发送者本人已绑定的角色。
+- 自动签到（含跟随模式与独立定时社区签到）执行后会主动私聊发送者，逐条给出每个角色、每个分区的结果（成功 / 已签 / 失败原因），并注明这一轮是否先刷新过 CK；机器人离线或私聊不可达时只写日志。
 - `mys.record 游戏代号 [类型] [UID] [1|2|3]`：可在私聊或群聊查询发送者本人已绑定的角色；默认类型为 `overview`，默认使用当前 UID，也可指定已绑定 UID；挑战的 `1` 为本期，`2` 为上期，异相仲裁可用 `3` 查询往期。
 - 星铁 `overview` 摘要仅列出角色总数，不逐个列出角色；并尝试通过官方便笺接口读取当前开拓力，接口不可用时不影响其他摘要。
 - `mys.panel [gs|sr] [UID]`：查询游戏账号概览，默认星铁；图片顶部显示账号头像、游戏昵称和 UID，下方按每排三列展示角色立绘与名称。头像优先使用游戏账号头像，缺失时回退米游社或命令发送者头像。每次重新查询并使用 Puppeteer 渲染，不读取角色详情快照。
-- `mys.character gs|sr 角色名 [UID]`：可在私聊或群聊查询发送者本人已绑定 UID 的指定角色详细面板；群聊回复会对群成员可见。
+- `mys.character 角色名 [UID]`：可在私聊或群聊查询发送者本人已绑定 UID 的指定角色详细面板；群聊回复会对群成员可见。游戏可以省略——原神与星铁没有同名角色，插件先用本地角色表判断名字属于哪个游戏，再按当前角色顺序尝试，只有在接口明确回答「未找到角色」时才换另一个游戏（不会因为风控或网络失败重复请求）。写成 `mys.character gs|sr 角色名 [UID]` 时只查指定游戏。
+- 角色属性优先使用面板接口直接返回的成品属性（含基础值／加成／最终值三栏），只有在接口没给成品属性时才退回本地按白值、行迹、光锥叠影与套装效果自行计算；静态资料（角色、行迹、光锥、套装）有 12 小时保质期，新版本角色不会因为旧缓存而缺行迹。
+- 记录类接口遇到「需要验证码」的拒绝时，插件会按通行证记下 10 分钟冷却，冷却期内直接告知剩余时间、不再发请求，避免越查越封。
 - `mys.migrate 旧槽位`：显式验证并迁移旧版槽位的游戏 CK；不会自动删除旧数据。旧社区槽位需重新绑定 SToken。
 
 记录类型：星铁 `panel`、`roles`、`overview`、`forgotten`（忘却之庭/混沌回忆）、`fiction`（虚构叙事）、`apocalypse`（末日幻影）、`anomaly`（异相仲裁）；原神 `panel`、`roles`、`overview`、`abyss`（深境螺旋）、`theater`（幻想真境剧诗）、`peril`（幽境危战）；绝区零 `roles`、`overview`。旧项目未提供绝区零对应挑战接口，此处不虚构路径。原神和星铁的 `mys.record 游戏 panel` 兼容为账号概览；`mys.record sr overview` 输出上下拼接图片，上半为开拓者头像、昵称、等级、服务器和 UID，下半为开拓力、每日实训、历战余响次数及周期积分（接口提供时展示）。指定角色的装备、属性、行迹和遗器评分统一使用 `mys.character`，其角色快照不供账号概览读取。平台拒绝请求时如实提示，不自动绕过验证，也不能由离线测试保证真实查询成功率。
@@ -132,7 +136,8 @@ StarRailRes 的本地内嵌数据包含以下数据类别：
 | 国内扫码登录创建         | https://passport-api.miyoushe.com/account/ma-cn-passport/app/createQRLogin      |
 | 国内扫码登录状态         | https://passport-api.miyoushe.com/account/ma-cn-passport/app/queryQRLoginStatus |
 | 米游社令牌交换           | https://passport-api.miyoushe.com/account/ma-cn-session/app/exchange            |
-| 国内 SToken 换 CK        | https://api-takumi.mihoyo.com/auth/api/getCookieAccountInfoBySToken             |
+| 国内 SToken 换 CK        | https://passport-api.miyoushe.com/account/ma-cn-session/app/exchange（dst 4）   |
+| 国内 SToken 换 CK（旧）  | https://api-takumi.mihoyo.com/auth/api/getCookieAccountInfoBySToken（已返回 -464） |
 | 国际 SToken 换 CK        | https://sg-public-api.hoyolab.com/auth/api/getCookieAccountInfoBySToken         |
 | 国内设备指纹             | https://public-data-api.mihoyo.com/device-fp/api/getFp                          |
 | 国际设备指纹             | https://sg-public-data-api.hoyoverse.com/device-fp/api/getFp                    |
@@ -147,6 +152,13 @@ StarRailRes 的本地内嵌数据包含以下数据类别：
 | 米游社社区请求 Referer   | https://app.mihoyo.com/                                                         |
 | 国内游戏活动请求 Referer | https://act.mihoyo.com/                                                         |
 | 国际游戏活动请求 Referer | https://act.hoyolab.com/                                                        |
+
+### 凭证与令牌
+
+- 扫码登录拿到的是 **SToken**（二维码链接里的 `token_types=1`，约一年有效），存在数据库的 SToken 槽位；社区签到和换 CK 都用它。
+- 换 CK 走 `POST /account/ma-cn-session/app/exchange`：`dst_token_type: 4` 换 `cookie_token`（约两天有效），`dst_token_type: 2` 换 `ltoken`。两者都要求请求头带 `x-rpc-app_id`，以及请求体里的 `mid`。
+- 旧接口 `auth/api/getCookieAccountInfoBySToken` 现在固定返回 `-464`（“请使用最新版本产品/链接”），这不代表 SToken 失效；插件已改为优先走 exchange，旧接口只作为国际服或失败时的兜底。
+- 因为 `cookie_token` 只有两天有效期，自动签到每天会先用 SToken 换一次 CK，手动 `mys.sign` 也会先刷新一次。只有 SToken 本身失效时才需要重新扫码。
 
 星穹铁道记录接口包括：
 

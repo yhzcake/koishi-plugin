@@ -44,15 +44,19 @@ export function createStaticCache(ctx: Context) {
     }])
   }
 
-  async function getOrFetch<T>(id: string, fetcher: () => Promise<{ source: string; version: string; data: T }>) {
+  async function getOrFetch<T>(id: string, fetcher: () => Promise<{ source: string; version: string; data: T }>, maxAge?: number) {
+    const rows = maxAge === undefined ? [] : await ctx.database.get('miyoushe_static_cache', { id })
     const cached = await get<T>(id)
-    if (cached !== undefined) return cached
+    if (cached !== undefined) {
+      const fetchedAt = Date.parse(String((rows[0] as StaticCacheEntry | undefined)?.fetchedAt || ''))
+      if (maxAge === undefined || !Number.isFinite(fetchedAt) || Date.now() - fetchedAt < maxAge) return cached
+    }
     const running = pending.get(id)
     if (running) return running as Promise<T | undefined>
     const task = fetcher().then(async result => {
       await put(id, result.source, result.version, result.data)
       return result.data
-    }).catch(() => undefined).finally(() => pending.delete(id))
+    }).catch(() => cached).finally(() => pending.delete(id))
     pending.set(id, task)
     return task
   }

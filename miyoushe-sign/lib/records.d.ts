@@ -104,6 +104,7 @@ export interface PanelCharacter {
     elementIcon?: string;
     statsIcon?: Record<string, string>;
     statDetails?: PanelStatDetail[];
+    statsFromApi?: boolean;
     calculatedStats?: PanelAffix[];
     lightCone?: PanelItem;
     stats: PanelAffix[];
@@ -128,6 +129,9 @@ export interface AccountOverviewCharacter {
     id: string;
     name: string;
     avatar?: string;
+    level?: string;
+    rank?: string;
+    rarity?: string;
 }
 export interface AccountOverview {
     game: 'gs' | 'sr';
@@ -139,7 +143,9 @@ export interface AccountOverview {
     server?: string;
     stamina?: Record<string, unknown>;
     challenges?: Record<string, Record<string, unknown>>;
+    detailsUnavailable?: boolean;
 }
+export declare function isStarRailCharacterName(name: string): boolean;
 export declare function formatRecord(label: string, data: unknown): string;
 export declare function formatAccountOverview(data: AccountOverview): string;
 export declare function createRecords(client: ReturnType<typeof createClient>, cache?: StaticCache): {

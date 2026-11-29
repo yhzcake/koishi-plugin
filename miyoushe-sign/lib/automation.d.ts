@@ -3,5 +3,6 @@ export declare function runAutoPassport(passport: Passport, roles: GameRole[], d
     date: string;
     count: number;
 }>, active: Set<string>, signRole: (role: GameRole) => Promise<{
+    text?: string;
     retry: boolean;
-}>, runCommunitySign: (role: GameRole) => Promise<void>): Promise<void>;
+}>, runCommunitySign: (role: GameRole) => Promise<string | void>): Promise<string[]>;

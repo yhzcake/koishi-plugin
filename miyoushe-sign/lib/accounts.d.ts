@@ -59,6 +59,7 @@ export declare function createAccounts(ctx: Context, keyText: string): {
         current: boolean;
         lastDay: string;
     }[]>;
+    saveCookie(platform: string, userId: string, ltuid: string, cookie: string): Promise<boolean>;
     saveToken(platform: string, userId: string, ltuid: string, token: string): Promise<boolean>;
     removeToken(platform: string, userId: string, ltuid: string): Promise<boolean>;
     use<T>(platform: string, userId: string, ltuid: string, kind: "ck" | "stoken", callback: (secret: string, row: Passport) => Promise<T>): Promise<T>;

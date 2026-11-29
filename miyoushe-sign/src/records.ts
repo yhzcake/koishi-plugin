@@ -90,6 +90,7 @@ export interface PanelCharacter {
   elementIcon?: string
   statsIcon?: Record<string, string>
   statDetails?: PanelStatDetail[]
+  statsFromApi?: boolean
   calculatedStats?: PanelAffix[]
   lightCone?: PanelItem
   stats: PanelAffix[]
@@ -117,6 +118,9 @@ export interface AccountOverviewCharacter {
   id: string
   name: string
   avatar?: string
+  level?: string
+  rank?: string
+  rarity?: string
 }
 
 export interface AccountOverview {
@@ -129,6 +133,7 @@ export interface AccountOverview {
   server?: string
   stamina?: Record<string, unknown>
   challenges?: Record<string, Record<string, unknown>>
+  detailsUnavailable?: boolean
 }
 
 interface MihomoPlayerData {
@@ -140,10 +145,61 @@ const mihomoPropertyNames: Record<string, string> = {
   hp: '生命值', atk: '攻击力', def: '防御力', spd: '速度', crit_rate: '暴击率',
   crit_dmg: '暴击伤害', break_dmg: '击破特攻', effect_hit: '效果命中',
   effect_res: '效果抵抗', energy_regen_rate: '能量恢复效率', healing_boost: '治疗量加成',
+  elation_dmg: '欢愉度', spd_boost: '速度', heal_boost: '治疗量加成',
   physical_dmg_boost: '物理属性伤害提高', fire_dmg_boost: '火属性伤害提高',
   ice_dmg_boost: '冰属性伤害提高', lightning_dmg_boost: '雷属性伤害提高',
   wind_dmg_boost: '风属性伤害提高', quantum_dmg_boost: '量子属性伤害提高',
   imaginary_dmg_boost: '虚数属性伤害提高',
+}
+
+// 接口有的地方只给英文 id（quantum / Elation），面板上换成中文。
+const elementNames: Record<string, string> = {
+  physical: '物理', fire: '火', ice: '冰', lightning: '雷', thunder: '雷', wind: '风',
+  quantum: '量子', imaginary: '虚数',
+}
+
+const pathNames: Record<string, string> = {
+  destruction: '毁灭', thehunt: '巡猎', erudition: '智识', harmony: '同谐', preservation: '存护',
+  nihility: '虚无', abundance: '丰饶', memory: '记忆', remembrance: '记忆', elation: '欢愉',
+}
+
+function elementLabel(value: string | undefined) {
+  if (!value) return undefined
+  return elementNames[value.toLowerCase()] || value
+}
+
+function pathLabel(value: string | undefined) {
+  if (!value) return undefined
+  return pathNames[value.toLowerCase()] || value
+}
+
+// 角色面板接口（avatar/info）会直接返回成品属性：一部分条目带 base/add/final，
+// 另一部分只给最终值。能确认是「成品属性」就用它，确认不了才退回去自己算，避免算错。
+function apiPropertyStats(value: unknown, propertyInfo: unknown) {
+  const stats: PanelAffix[] = []
+  const details: PanelStatDetail[] = []
+  if (!Array.isArray(value)) return { stats, details }
+  const names = new Set<string>()
+  for (const item of value) {
+    if (!isRecord(item)) continue
+    const type = valueOf(item, ['property_type', 'type', 'field', 'key'])
+    const name = valueOf(item, ['name', 'property_name'])
+      || mihomoPropertyNames[String(type || '').toLowerCase()]
+      || (type ? propertyName(item, propertyInfo) : undefined)
+      || type
+    const final = valueOf(item, ['final', 'total', 'value', 'display_value', 'display'])
+    if (!name || !final) continue
+    const base = valueOf(item, ['base', 'base_value'])
+    const added = valueOf(item, ['add', 'added', 'addition', 'extra'])
+    names.add(name)
+    stats.push({ name, value: final })
+    if (base !== undefined || added !== undefined) {
+      details.push({ field: name, base: base ?? '-', added: added ?? '-', total: final, display: valueOf(item, ['display']) || final })
+    }
+  }
+  // 三围认不全就说明这不是成品属性表，交给计算逻辑，别硬用。
+  const confident = ['生命值', '攻击力', '防御力'].every(name => names.has(name))
+  return confident ? { stats, details } : { stats: [], details: [] }
 }
 
 const mihomoTraceIcons: Record<string, string> = {
@@ -389,11 +445,11 @@ function accountCharacterAvatar(game: AccountOverview['game'], character: Record
   }
   if (!/^\d+$/.test(id)) return undefined
   return game === 'sr'
-    ? assetUrl(`image/character/${id}_Splash.png`) || starRailIcon('character', id)
+    ? assetUrl(`image/character_preview/${id}.png`) || starRailIcon('character', id)
     : `https://enka.network/ui/UI_Gacha_AvatarImg_${encodeURIComponent(id)}.png`
 }
 
-const starRailAssetBase = 'https://raw.githubusercontent.com/Mar-7th/StarRailRes/master/'
+const starRailAssetBase = 'https://cdn.jsdelivr.net/gh/Mar-7th/StarRailRes@master/'
 
 function assetUrl(value: unknown) {
   const path = typeof value === 'string' ? value.trim() : undefined
@@ -404,6 +460,13 @@ function assetUrl(value: unknown) {
 
 function staticIcon(path: string) {
   return assetUrl(path)
+}
+
+// 崩铁角色名是本地资料里的（原神没有同名角色），用来猜「不写游戏时该查哪个游戏」。
+export function isStarRailCharacterName(name: string) {
+  const target = name.trim().toLowerCase()
+  if (!target) return false
+  return Object.values(characterProfiles as unknown as Record<string, { name?: string }>).some(item => String(item?.name || '').toLowerCase() === target)
 }
 
 function starRailIcon(kind: 'character' | 'light_cone' | 'skill' | 'relic', id: string | undefined, relicPosition?: number, relicSetId?: string) {
@@ -822,8 +885,10 @@ function normalizeCharacter(value: Record<string, unknown>, propertyInfo?: unkno
   const mihomoStats = normalizeMihomoStats(value.statistics).length
     ? normalizeMihomoStats(value.statistics)
     : normalizeMihomoStats(value.attributes)
-  const stats = mihomoStats.length ? mihomoStats : attributes
+  const apiStats = apiPropertyStats(value.properties, propertyInfo)
+  const stats = apiStats.stats.length ? apiStats.stats : mihomoStats.length ? mihomoStats : attributes
   const relics = relicSource.map(item => normalizeRelic(item, propertyInfo)).filter((item): item is PanelRelic => !!item)
+  const profile = characterProfiles[valueOf(character, ['id', 'avatar_id', 'character_id']) || '']
   const normalized: PanelCharacter = {
     id: valueOf(character, ['id', 'avatar_id', 'character_id']),
     name: valueOf(character, ['name', 'avatar_name', 'character_name']) || '未知角色',
@@ -833,13 +898,14 @@ function normalizeCharacter(value: Record<string, unknown>, propertyInfo?: unkno
     promotion: valueOf(character, ['promotion', 'promote_level']),
     icon: starRailIcon('character', valueOf(character, ['id', 'avatar_id', 'character_id'])) || mihomoImage(value) || mihomoImage(base),
     image: assetUrl(value.portrait) || assetUrl(value.preview) || assetUrl(base.portrait) || assetUrl(base.preview) || mihomoImage(value) || mihomoImage(base),
-    element: valueOf(character, ['element_name', 'attribute_name']) || (isRecord(value.element) ? valueOf(value.element, ['name', 'id']) : valueOf(character, ['element', 'attribute'])),
+    element: elementLabel(valueOf(character, ['element_name', 'attribute_name']) || (isRecord(value.element) ? valueOf(value.element, ['name', 'id']) : valueOf(character, ['element', 'attribute']))) || elementLabel(profile?.element),
     elementIcon: isRecord(value.element) ? mihomoImage(value.element) : undefined,
-    path: valueOf(character, ['path_name', 'career']) || (isRecord(value.path) ? valueOf(value.path, ['name', 'id']) : valueOf(character, ['path'])),
+    path: pathLabel(valueOf(character, ['path_name', 'career']) || (isRecord(value.path) ? valueOf(value.path, ['name', 'id']) : valueOf(character, ['path']))) || pathLabel(profile?.path),
     pathId: isRecord(value.path) ? valueOf(value.path, ['id']) : undefined,
     pathIcon: isRecord(value.path) ? mihomoImage(value.path) : undefined,
     statsIcon: Object.assign({}, mihomoStatIcons(value.attributes), mihomoStatIcons(value.additions), mihomoStatIcons(value.properties)),
-    statDetails: mihomoStatDetails(value.statistics, value.attributes, value.additions),
+    statDetails: apiStats.details.length ? apiStats.details : mihomoStatDetails(value.statistics, value.attributes, value.additions),
+    statsFromApi: apiStats.stats.length > 0,
     lightCone,
     stats,
     traces: normalizeTraces(value.skill_tree || value.skill_tree_list || value.skills || value.traces),
@@ -1104,11 +1170,10 @@ export function createRecords(client: ReturnType<typeof createClient>, cache?: S
       }
     }
     const index = await section('index')
+    // 概览主接口失败时如实返回原因（含设备风控、验证码），不再拼一份「未知」的概览。
+    if (index.error && !isRecord(index.data)) return index.error
     const data = isRecord(index.data) ? index.data : {}
     const role = isRecord(data.role) ? data.role : {}
-    const profile = game === 'sr' ? await section('role/basicInfo') : undefined
-    const profileData = isRecord(profile?.data) ? profile.data : {}
-    const profileRole = isRecord(profileData.role) ? profileData.role : {}
     const roleSection = game === 'gs'
       ? await section('character/list', undefined, { role_id: account.uid, server: account.region })
       : await section('avatar/basic')
@@ -1116,31 +1181,37 @@ export function createRecords(client: ReturnType<typeof createClient>, cache?: S
     const overview: AccountOverview = {
       game,
       uid: account.uid,
-      nickname: text(role.nickname) || text(data.nickname) || text(profileRole.nickname) || text(profileData.nickname) || '未知',
-      avatar: accountAvatar(role) || accountAvatar(data) || accountAvatar(profileRole) || accountAvatar(profileData),
-      level: text(role.level) || text(data.level) || text(profileRole.level) || text(profileData.level),
-      server: text(profileData.region_name) || text(profileRole.region_name) || account.region,
+      nickname: text(role.nickname) || text(data.nickname) || '未知',
+      avatar: accountAvatar(role) || accountAvatar(data),
+      level: text(role.level) || text(data.level),
+      server: account.region,
       characters: characters.map(character => {
         const id = valueOf(character, ['id', 'avatar_id', 'character_id']) || '未知ID'
         return {
           id,
           name: valueOf(character, ['name', 'avatar_name', 'character_name']) || '未知昵称',
           avatar: accountCharacterAvatar(game, character, id),
+          level: valueOf(character, ['level']),
+          rank: valueOf(character, ['rank', 'eidolon']),
+          rarity: valueOf(character, ['rarity']),
         }
       }),
     }
-    if (game === 'sr' && includeChallenges) {
+    if (roleSection.error) overview.detailsUnavailable = true
+    if (game === 'sr' && includeChallenges && !roleSection.error) {
       const challengeTypes = ['forgotten', 'fiction', 'apocalypse', 'anomaly'] as const
-      const challengeResults = await Promise.all(challengeTypes.map(async type => {
+      const challengeResults: [typeof challengeTypes[number], Record<string, unknown>][] = []
+      for (const type of challengeTypes) {
         const query = new URLSearchParams({ role_id: account.uid, schedule_type: '1', server: account.region })
         try {
           const result = await client.record(`${host(account.region)}${prefix}${recordTypes.sr[type]}?${query}`, secret, undefined, device)
-          return result.retcode === 0 && isRecord(result.data) ? [type, result.data] as const : undefined
+          if (result.retcode === 0 && isRecord(result.data)) challengeResults.push([type, result.data])
+          if ([1034, 10035].includes(result.retcode)) break
         } catch {
-          return undefined
+          continue
         }
-      }))
-      overview.challenges = Object.fromEntries(challengeResults.filter(item => item !== undefined))
+      }
+      overview.challenges = Object.fromEntries(challengeResults)
     }
     return overview
   }
@@ -1158,6 +1229,27 @@ export function createRecords(client: ReturnType<typeof createClient>, cache?: S
     }
   }
 
+  const starRailSource = 'https://cdn.jsdelivr.net/gh/Mar-7th/StarRailRes@master/index_new/cn/'
+  // 静态数据（角色、行迹、光锥、遗器套装）会随版本更新；缓存必须有保质期，
+  // 不然新角色的行迹与套装效果永远补不进来，属性就会算少。
+  const starRailResourceTtl = 12 * 60 * 60 * 1000
+  const starRailWarmedAt = new Map<string, number>()
+
+  async function loadStarRailResource(resource: keyof typeof starRailData, file: string, maxAge: number) {
+    if (!cache) return false
+    const id = `starrail:${file}`
+    const remote = await cache.getOrFetch(id, async () => {
+      const response = await fetch(`${starRailSource}${file}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const value = await response.json()
+      if (!isRecord(value)) throw new Error('invalid JSON resource')
+      return { source: `${starRailSource}${file}`, version: 'master', data: value }
+    }, maxAge)
+    if (!remote) return false
+    starRailWarmedAt.set(resource, Date.now())
+    return mergeStarRailData(resource, remote)
+  }
+
   async function warmStarRailData(data: unknown) {
     if (!cache || !isRecord(data)) return
     const avatars = roleList(data)
@@ -1172,27 +1264,25 @@ export function createRecords(client: ReturnType<typeof createClient>, cache?: S
         if (coneId) lightCones.add(coneId)
       }
     }
-    const source = 'https://cdn.jsdelivr.net/gh/Mar-7th/StarRailRes@master/index_new/cn/'
+    // 行迹/技能/套装的键是技能点、技能与套装 ID，没法直接用角色 ID 判断缺失，只按保质期刷新。
     const resources: [keyof typeof starRailData, string, Set<string>][] = [
       ['characters', 'characters.json', ids],
       ['characterPromotions', 'character_promotions.json', ids],
-      ['characterSkillTrees', 'character_skill_trees.json', ids],
+      ['characterSkills', 'character_skills.json', new Set()],
+      ['characterSkillTrees', 'character_skill_trees.json', new Set()],
+      ['relicSets', 'relic_sets.json', new Set()],
       ['lightCones', 'light_cones.json', lightCones],
       ['lightConePromotions', 'light_cone_promotions.json', lightCones],
       ['lightConeRanks', 'light_cone_ranks.json', lightCones],
     ]
     await Promise.all(resources.map(async ([resource, file, wanted]) => {
-      const missing = [...wanted].some(id => !(id in (starRailData[resource] as Record<string, unknown>)))
-      if (!missing) return
-      const id = `starrail:${file}`
-      const remote = await cache.getOrFetch(id, async () => {
-        const response = await fetch(`${source}${file}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        const value = await response.json()
-        if (!isRecord(value)) throw new Error('invalid JSON resource')
-        return { source: `${source}${file}`, version: 'master', data: value }
-      })
-      if (remote) mergeStarRailData(resource, remote)
+      const lookup = starRailData[resource] as Record<string, unknown>
+      const missing = () => [...wanted].some(id => !(id in lookup))
+      const stale = Date.now() - (starRailWarmedAt.get(resource) || 0) > starRailResourceTtl
+      if (!missing() && !stale) return
+      await loadStarRailResource(resource, file, starRailResourceTtl)
+      // 缓存里也没有（新版本刚上线）：丢掉保质期限制再取一次。
+      if (missing()) await loadStarRailResource(resource, file, 0)
     }))
   }
 
@@ -1272,7 +1362,12 @@ export function createRecords(client: ReturnType<typeof createClient>, cache?: S
       }
     }
     let panel = normalizePanel(game, account, result.data)
-    if (game === 'sr') panel = await enrichStarRailPanel(account, panel)
+    // 接口自带立绘、光锥与遗器图标时不必再问 mihomo（少一次外部请求，也少一个失败点）。
+    const needsImages = game === 'sr' && panel.characters.some(character => !character.image
+      || !character.lightCone?.icon
+      || character.traces.some(trace => !trace.icon)
+      || character.relics.some(relic => !relic.icon))
+    if (needsImages) panel = await enrichStarRailPanel(account, panel)
     if (character) {
       const selected = panel.characters.find(item => [item.name, item.id].some(value => String(value || '').toLowerCase() === character.trim().toLowerCase()))
       if (!selected) return `未找到角色“${character}”，当前接口返回 ${panel.characters.length} 个角色。`

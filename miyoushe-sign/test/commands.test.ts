@@ -9,18 +9,20 @@ type SessionInput = { platform: string; userId: string; isDirect: boolean; guild
 type CommandAction = (argv: { session?: SessionInput }, ...args: any[]) => unknown
 type HttpCall = { url: string; options: any }
 
-function context(respond: (url: string, options: any) => unknown = () => ({ retcode: 0, data: {} })) {
+function context(respond: (url: string, options: any) => unknown = () => ({ retcode: 0, data: {} }), patch: Record<string, unknown> = {}) {
   const app = new App()
   const tables = new Map<string, Map<string, any>>()
   const actions = new Map<string, CommandAction>()
   const calls: HttpCall[] = []
   const html: string[] = []
   const timers: ((...args: any[]) => void)[] = []
+  const bots: any[] = []
   const rows = (table: string) => {
     if (!tables.has(table)) tables.set(table, new Map())
     return tables.get(table)!
   }
   const ctx = {
+    bots,
     model: { extend() {} },
     database: {
       async get(table: string, query: Record<string, unknown>) {
@@ -60,8 +62,8 @@ function context(respond: (url: string, options: any) => unknown = () => ({ retc
     },
   }
   const key = randomBytes(32).toString('base64')
-  apply(ctx as never, { encryptionKey: key, accounts: [], timeout: 5000, interval: 0, hour: 9 })
-  return { app, ctx, key, actions, calls, timers, html }
+  apply(ctx as never, { encryptionKey: key, accounts: [], timeout: 5000, interval: 0, hour: 9, ...patch } as never)
+  return { app, ctx, key, actions, calls, timers, html, bots }
 }
 
 function invoke(harness: ReturnType<typeof context>, command: string, session: SessionInput, ...args: any[]) {
@@ -266,6 +268,87 @@ test('群聊 panel 和 character 使用发起者账号成功，并拒绝他人 U
   assert.ok(harness.calls.some(call => call.url.includes('/character/detail')))
 })
 
+test('character 不写游戏时按角色名自动判断游戏', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('面板不应依赖 Mihomo 展示列表') })
+  const harness = context((url) => {
+    const path = new URL(url).pathname
+    if (path.endsWith('/getFp')) return { retcode: 0, data: { device_fp: 'fingerprint-123456' } }
+    if (path.endsWith('/getUserGameRolesByCookie')) return { retcode: 0, data: { list: [
+      { game_biz: 'hk4e_cn', game_uid: '100', region: 'cn_gf01' },
+      { game_biz: 'hkrpg_cn', game_uid: '200', region: 'prod_gf_cn' },
+    ] } }
+    if (path.endsWith('/avatar/info')) return { retcode: 0, data: { avatar_list: [{
+      id: 1503, name: '真珠', level: 80, rank: 0, rarity: 5,
+      properties: [
+        { property_type: 'hp', base: '100', add: '200', final: '300' },
+        { property_type: 'atk', base: '10', add: '20', final: '30' },
+        { property_type: 'def', base: '5', add: '6', final: '11' },
+      ],
+    }] } }
+    if (path.endsWith('/character/list')) return { retcode: 0, data: { list: [{ id: 1, name: '旅行者' }] } }
+    if (path.endsWith('/character/detail')) return { retcode: 0, data: { list: [{ id: 1, name: '旅行者', level: 90 }] } }
+    assert.fail(`未预期的请求：${url}`)
+  })
+  const accounts = createAccounts(harness.ctx as never, harness.key)
+  await accounts.save('onebot', 'alice', '111', 'ltuid=111;cookie_token=cookie-111', [
+    { game: 'gs', uid: '100', region: 'cn_gf01' },
+    { game: 'sr', uid: '200', region: 'prod_gf_cn' },
+  ])
+
+  assert.equal(await invoke(harness, 'mys.character', group('alice'), '真珠'), 'image')
+  assert.equal(harness.calls.filter(call => call.url.includes('/avatar/info')).length, 1)
+  assert.equal(harness.calls.filter(call => call.url.includes('/character/detail')).length, 0)
+  assert.match(harness.html.at(-1)!, /真珠/)
+
+  assert.equal(await invoke(harness, 'mys.character', group('alice'), '旅行者'), 'image')
+  assert.equal(harness.calls.filter(call => call.url.includes('/character/detail')).length, 1)
+})
+
+test('character 显式写了游戏时不猜别的游戏', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => { throw new Error('面板不应依赖 Mihomo 展示列表') })
+  const harness = context((url) => {
+    const path = new URL(url).pathname
+    if (path.endsWith('/getFp')) return { retcode: 0, data: { device_fp: 'fingerprint-123456' } }
+    if (path.endsWith('/getUserGameRolesByCookie')) return { retcode: 0, data: { list: [
+      { game_biz: 'hk4e_cn', game_uid: '100', region: 'cn_gf01' },
+      { game_biz: 'hkrpg_cn', game_uid: '200', region: 'prod_gf_cn' },
+    ] } }
+    if (path.endsWith('/avatar/info')) return { retcode: 0, data: { avatar_list: [{ id: 1503, name: '真珠', level: 80 }] } }
+    if (path.endsWith('/character/list')) return { retcode: 0, data: { list: [{ id: 1, name: '旅行者' }] } }
+    if (path.endsWith('/character/detail')) return { retcode: 0, data: { list: [{ id: 1, name: '旅行者', level: 90 }] } }
+    assert.fail(`未预期的请求：${url}`)
+  })
+  const accounts = createAccounts(harness.ctx as never, harness.key)
+  await accounts.save('onebot', 'alice', '111', 'ltuid=111;cookie_token=cookie-111', [
+    { game: 'gs', uid: '100', region: 'cn_gf01' },
+    { game: 'sr', uid: '200', region: 'prod_gf_cn' },
+  ])
+
+  assert.match(String(await invoke(harness, 'mys.character', group('alice'), 'gs', '真珠')), /未找到角色/)
+  assert.equal(harness.calls.filter(call => call.url.includes('/avatar/info')).length, 0)
+})
+
+test('风控验证码后短时间内不再重复请求', async () => {
+  let hits = 0
+  const harness = context((url) => {
+    const path = new URL(url).pathname
+    if (path.endsWith('/getFp')) return { retcode: 0, data: { device_fp: 'fingerprint-123456' } }
+    if (path.endsWith('/getUserGameRolesByCookie')) return { retcode: 0, data: { list: [{ game_biz: 'hkrpg_cn', game_uid: '200', region: 'prod_gf_cn' }] } }
+    if (path.endsWith('/index')) { hits += 1; return { retcode: 10035 } }
+    assert.fail(`未预期的请求：${url}`)
+  })
+  const accounts = createAccounts(harness.ctx as never, harness.key)
+  await accounts.save('onebot', 'alice', '111', 'ltuid=111;cookie_token=cookie-111', [{ game: 'sr', uid: '200', region: 'prod_gf_cn' }])
+
+  const first = await invoke(harness, 'mys.record', direct('alice'), 'sr', 'overview')
+  assert.match(String(first), /查询过于频繁/)
+  const before = harness.calls.length
+  const second = await invoke(harness, 'mys.record', direct('alice'), 'sr', 'overview')
+  assert.match(String(second), /验证码/)
+  assert.equal(harness.calls.length, before)
+  assert.equal(hits, 1)
+})
+
 test('character 后 panel 和 record panel 每次查询账号概览，不显示装备行迹也不覆盖角色快照', async () => {
   const harness = panelContext()
   const accounts = createAccounts(harness.ctx as never, harness.key)
@@ -292,9 +375,9 @@ test('character 后 panel 和 record panel 每次查询账号概览，不显示�
     assert.match(body, /UID 100/)
     assert.match(body, /https:\/\/assets\.example\.test\/user\.png/)
     assert.match(body, /https:\/\/assets\.example\.test\/traveler\.png/)
-    assert.match(body, /<strong>旅行者<\/strong>/)
-    assert.match(body, /character-grid/)
-    assert.match(harness.html.at(-1)!, /repeat\(5,minmax\(0,1fr\)\)/)
+    assert.match(body, /<span class="role-name">旅行者<\/span>/)
+    assert.match(body, /role-grid/)
+    assert.match(harness.html.at(-1)!, /repeat\(7,minmax\(0,1fr\)\)/)
     assert.doesNotMatch(body, /角色数|挑战|区服|角色列表|cn_gf01/)
     assert.doesNotMatch(body, /测试装备|测试行迹|光锥|遗器|行迹|角色属性|攻击力/)
     const calls = harness.calls.slice(start)
@@ -352,14 +435,13 @@ test('群聊星铁账号概览图片只保留已获取的数据且裁切到内�
       assert.match(output, /UID 200/)
       assert.match(output, /三月七/)
       assert.match(output, /丹恒/)
-      assert.match(output, /image\/character\/1001_Splash\.png/)
-      assert.match(output, /repeat\(5,minmax\(0,1fr\)\)/)
+      assert.match(output, /image\/character_preview\/1001\.png/)
+      assert.match(output, /repeat\(7,minmax\(0,1fr\)\)/)
       assert.doesNotMatch(output, /忘却之庭|虚构叙事|末日幻影|异相仲裁|挑战|角色数|区服|prod_gf_cn/)
     } else {
       assert.match(String(response), /img/)
       assert.match(output, /星铁玩家/)
       assert.match(output, /Lv\.70/)
-      assert.match(output, /星穹列车/)
       assert.match(output, /UID 200/)
       assert.match(output, /204\/300/)
       assert.match(output, /历战余响/)
@@ -370,16 +452,16 @@ test('群聊星铁账号概览图片只保留已获取的数据且裁切到内�
       assert.match(output, /末日幻影·难度04/)
       assert.match(output, /王棋赛季/)
       assert.match(output, /末日兽/)
-      assert.match(output, /extra-star/)
-      assert.match(output, /★★☆/)
-      assert.match(output, /7 星/)
+      assert.match(output, /class="star-mark"/)
+      assert.match(output, /三关合计/)
       assert.doesNotMatch(output, /每日实训|周期积分|暂无数据/)
       assert.doesNotMatch(output, /500\/500|18000\/18000/)
       assert.match(output, /width:800px/)
       assert.doesNotMatch(output, /body\{margin:0;padding:10px/)
     }
     const paths = harness.calls.slice(start).map(call => new URL(call.url).pathname)
-    for (const suffix of ['/index', '/role/basicInfo', '/avatar/basic']) assert.equal(paths.filter(path => path.endsWith(suffix)).length, 1)
+    for (const suffix of ['/index', '/avatar/basic']) assert.equal(paths.filter(path => path.endsWith(suffix)).length, 1)
+    assert.equal(paths.filter(path => path.endsWith('/role/basicInfo')).length, 0)
     if (command === 'mys.record') {
       assert.equal(paths.filter(path => path.endsWith('/note')).length, 1)
       assert.equal(paths.filter(path => path.includes('/challenge')).length, 4)
@@ -443,4 +525,94 @@ test('二维码确认后保存凭证并处理无角色账号的稍后同步', as
   } finally {
     globalThis.setTimeout = originalSetTimeout
   }
+})
+
+async function seedWithMid(accounts: ReturnType<typeof createAccounts>, userId: string, ltuid: string, uid: string) {
+  await accounts.save('onebot', userId, ltuid, `ltuid=${ltuid};cookie_token=cookie-${ltuid};account_id=${ltuid};`, [
+    { game: 'sr', uid, region: 'prod_gf_cn' },
+  ])
+  await accounts.saveToken('onebot', userId, ltuid, `stuid=${ltuid};stoken=stoken-${ltuid};mid=mid-${ltuid};ltoken=ltoken-${ltuid};`)
+}
+
+function exchangeResponder(url: string) {
+  if (url.includes('ma-cn-session/app/exchange')) return { retcode: 0, data: { token: { token: 'fresh-cookie' } } }
+  if (url.includes('/binding/api/getUserGameRolesByCookie')) return { retcode: 0, data: { list: [{ game_biz: 'hkrpg_cn', game_uid: '200', region: 'prod_gf_cn' }] } }
+  return { retcode: 0, data: {} }
+}
+
+test('mys.refresh 省略通行证 ID 时使用唯一绑定的通行证', async () => {
+  const harness = context(exchangeResponder)
+  const accounts = createAccounts(harness.ctx as never, harness.key)
+  await seedWithMid(accounts, 'alice', '321', '200')
+  const response = await invoke(harness, 'mys.refresh', direct('alice'))
+  assert.match(String(response), /通行证 321 的 CK 已刷新/)
+  const cookie = await accounts.use('onebot', 'alice', '321', 'ck', async secret => secret)
+  assert.match(cookie, /cookie_token=fresh-cookie/)
+})
+
+test('mys.refresh 存在多份通行证时必须指定 ID', async () => {
+  const harness = context(exchangeResponder)
+  const accounts = createAccounts(harness.ctx as never, harness.key)
+  await seedWithMid(accounts, 'alice', '321', '200')
+  await seedWithMid(accounts, 'alice', '654', '300')
+  const response = await invoke(harness, 'mys.refresh', direct('alice'))
+  assert.match(String(response), /存在多个通行证，请指定：321、654/)
+  assert.equal(harness.calls.filter(call => call.url.includes('ma-cn-session/app/exchange')).length, 0)
+  assert.match(String(await invoke(harness, 'mys.refresh', direct('alice'), '654')), /通行证 654 的 CK 已刷新/)
+})
+
+test('mys.uid 与 mys.remove 省略 ID 时同样按唯一绑定兜底', async () => {
+  const harness = context(exchangeResponder)
+  const accounts = createAccounts(harness.ctx as never, harness.key)
+  await seedWithMid(accounts, 'alice', '321', '200')
+  assert.match(String(await invoke(harness, 'mys.uid', direct('alice'), 'sr')), /只有 200 一个角色/)
+  assert.match(String(await invoke(harness, 'mys.remove', direct('alice'))), /已删除/)
+  assert.equal(await accounts.passport('onebot', 'alice', '321').then(row => Boolean(row?.stoken)), true)
+})
+
+test('记录接口遇到设备风控时自动重置设备资料并重试一次', async () => {
+  let indexCalls = 0
+  let fpCalls = 0
+  const harness = context(url => {
+    if (url.includes('/device-fp/api/getFp')) return { retcode: 0, data: { device_fp: `fingerprint-${++fpCalls}` } }
+    if (url.includes('/binding/api/getUserGameRolesByCookie')) return { retcode: 0, data: { list: [{ game_biz: 'hk4e_cn', game_uid: '100', region: 'cn_gf01' }] } }
+    if (new URL(url).pathname.endsWith('/index')) {
+      indexCalls++
+      return indexCalls === 1
+        ? { retcode: -10001, message: 'device fingerprint forbidden' }
+        : { retcode: 0, data: { role: { nickname: '重试成功', level: 60 } } }
+    }
+    return { retcode: 0, data: {} }
+  })
+  const accounts = createAccounts(harness.ctx as never, harness.key)
+  await accounts.save('onebot', 'alice', '1000', 'ltuid=1000;cookie_token=cookie-1000;account_id=1000;', [{ game: 'gs', uid: '100', region: 'cn_gf01' }])
+
+  const response = await invoke(harness, 'mys.record', direct('alice'), 'gs')
+  assert.match(String(response), /重试成功/)
+  assert.equal(indexCalls, 2)
+  assert.equal(fpCalls, 2)
+  assert.equal(harness.calls.filter(call => call.url.includes('/device-fp/api/getFp')).length, 2)
+})
+
+test('自动签到结束后私聊发送者逐条结果', async () => {
+  const harness = context(url => {
+    if (url.includes('ma-cn-session/app/exchange')) return { retcode: 0, data: { token: { token: 'fresh-cookie' } } }
+    if (url.includes('/device-fp/api/getFp')) return { retcode: 0, data: { device_fp: 'fingerprint-123456' } }
+    if (url.includes('/event/luna/') && url.includes('/info')) return { retcode: 0, data: { is_sign: true } }
+    if (url.includes('/binding/api/getUserGameRolesByCookie')) return { retcode: 0, data: { list: [{ game_biz: 'hkrpg_cn', game_uid: '200', region: 'prod_gf_cn' }] } }
+    return { retcode: 0, data: {} }
+  }, { hour: 0 })
+  const accounts = createAccounts(harness.ctx as never, harness.key)
+  await seedWithMid(accounts, 'alice', '321', '200')
+  await accounts.setEnabled('onebot', 'alice', '321', true)
+  const sent: { userId: string; content: string }[] = []
+  harness.bots.push({ platform: 'onebot', status: 1, sendPrivateMessage: async (userId: string, content: string) => { sent.push({ userId, content }) } })
+
+  for (const timer of harness.timers) await timer()
+
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0].userId, 'alice')
+  assert.match(sent[0].content, /自动签到/)
+  assert.match(sent[0].content, /已先用 SToken 刷新 CK/)
+  assert.match(sent[0].content, /sr 200：星穹铁道：今日已签/)
 })

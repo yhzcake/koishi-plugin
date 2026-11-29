@@ -151,7 +151,8 @@ export function createClient(ctx: Context, timeout: number, interval: number) {
       return request('https://passport-api.miyoushe.com/account/ma-cn-passport/app/queryQRLoginStatus', '', 'POST', { ticket })
     },
     async qrExchange(stoken: string, mid: string | number) {
-      const result = await request('https://passport-api.miyoushe.com/account/ma-cn-session/app/exchange', '', 'POST', { src_token: { token: stoken, token_type: 1 }, mid, dst_token_type: 4 })
+      // dst_token_type 2 = LToken；4 = cookie_token（换 CK 用，见 exchangeCookie）
+      const result = await request('https://passport-api.miyoushe.com/account/ma-cn-session/app/exchange', '', 'POST', { src_token: { token: stoken, token_type: 1 }, mid, dst_token_type: 2 })
       const token = (result.data?.token as Record<string, unknown> | undefined)?.token
       if (result.retcode !== 0 || typeof token !== 'string' || !/^[^;\s\x00-\x1f]{1,2048}$/.test(token)) throw new Error('LToken 换取失败。')
       return token
@@ -167,22 +168,34 @@ export function createClient(ctx: Context, timeout: number, interval: number) {
       const ltokenV2 = fields.get('ltoken_v2')
       const ltmidV2 = fields.get('ltmid_v2')
       const accountMidV2 = fields.get('account_mid_v2')
+      const mid = fields.get('mid') || fields.get('stmid') || accountMidV2 || ltmidV2
       const identities = ['ltuid', 'login_uid', 'stuid', 'account_id', 'ltuid_v2', 'account_id_v2'].map(name => fields.get(name)).filter((value): value is string => Boolean(value))
       const validToken = (value?: string) => Boolean(value && /^[^;\s\x00-\x1f]{1,2048}$/.test(value))
       if (!validToken(stoken) || !validToken(ltoken) && !validToken(ltokenV2) || !identities.length || identities.some(value => value !== ltuid)) throw new Error('SToken 数据不完整。')
       if ((ltokenV2 && !validToken(ltokenV2)) || (ltmidV2 && !validToken(ltmidV2)) || (accountMidV2 && !validToken(accountMidV2))) throw new Error('SToken 数据不完整。')
       const overseas = gameBiz.endsWith('_global')
       const host = overseas ? 'https://sg-public-api.hoyolab.com' : 'https://api-takumi.mihoyo.com'
-      const result = await request(`${host}/auth/api/getCookieAccountInfoBySToken?game_biz=${encodeURIComponent(gameBiz)}`, secret, overseas ? 'POST' : 'GET')
-      if (result.retcode !== 0) throw new Error('CK 换取失败。')
-      const token = result.data?.cookie_token
-      const tokenV2 = result.data?.cookie_token_v2
+      let token: string | undefined
+      let tokenV2: string | undefined
+      if (!overseas && validToken(mid)) {
+        // 旧接口 auth/api/getCookieAccountInfoBySToken 已改为返回 -464，改用通行证 exchange 现换 cookie_token。
+        const exchanged = await request('https://passport-api.miyoushe.com/account/ma-cn-session/app/exchange', secret, 'POST', { src_token: { token: stoken, token_type: 1 }, mid, dst_token_type: 4 })
+        const value = (exchanged.data?.token as Record<string, unknown> | undefined)?.token
+        if (exchanged.retcode === 0 && typeof value === 'string' && validToken(value)) token = value
+      }
+      if (!token) {
+        const result = await request(`${host}/auth/api/getCookieAccountInfoBySToken?game_biz=${encodeURIComponent(gameBiz)}`, secret, overseas ? 'POST' : 'GET')
+        if (result.retcode !== 0) throw new Error('CK 换取失败。')
+        const legacy = result.data?.cookie_token
+        const legacyV2 = result.data?.cookie_token_v2
+        if (typeof legacyV2 === 'string' && validToken(legacyV2)) tokenV2 = legacyV2
+        if (typeof legacy === 'string' && validToken(legacy)) token = legacy
+      }
       if (tokenV2 !== undefined) {
-        if (typeof tokenV2 !== 'string' || !validToken(tokenV2) || !ltokenV2 || !ltmidV2 || !accountMidV2) throw new Error('CK 换取失败。')
+        if (!ltokenV2 || !ltmidV2 || !accountMidV2) throw new Error('CK 换取失败。')
         return `ltuid=${ltuid};account_mid_v2=${accountMidV2};cookie_token_v2=${tokenV2};ltoken_v2=${ltokenV2};ltmid_v2=${ltmidV2};`
       }
-      if (typeof token !== 'string' || !/^[^;\s\x00-\x1f]{1,2048}$/.test(token)) throw new Error('CK 换取失败。')
-      if (!validToken(ltoken) && !validToken(ltokenV2)) throw new Error('CK 换取失败。')
+      if (!token) throw new Error(overseas || validToken(mid) ? 'CK 换取失败。' : 'CK 换取失败：SToken 里没有 mid，请重新扫码登录，或补上 mid 字段后再试。')
       return `${ltoken ? `ltoken=${ltoken};` : ''}${ltokenV2 ? `ltoken_v2=${ltokenV2};` : ''}${ltmidV2 ? `ltmid_v2=${ltmidV2};` : ''}${accountMidV2 ? `account_mid_v2=${accountMidV2};` : ''}ltuid=${ltuid};cookie_token=${token};account_id=${ltuid};`
     },
     async fingerprint(deviceId: string, overseas: boolean, secret: string) {

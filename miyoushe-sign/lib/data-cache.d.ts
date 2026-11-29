@@ -19,6 +19,6 @@ export declare function createStaticCache(ctx: Context): {
         source: string;
         version: string;
         data: T;
-    }>) => Promise<any>;
+    }>, maxAge?: number) => Promise<T>;
 };
 export type StaticCache = ReturnType<typeof createStaticCache>;
