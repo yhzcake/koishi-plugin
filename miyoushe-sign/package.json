@@ -1,7 +1,7 @@
-{
+﻿{
   "name": "koishi-plugin-miyoushe-sign",
-  "version": "0.1.6",
-  "description": "仅自用：米游社与米哈游游戏签到、记录查询及账号管理",
+  "version": "0.1.7",
+  "description": "浠呰嚜鐢細绫虫父绀句笌绫冲搱娓告父鎴忕鍒般€佽褰曟煡璇㈠強璐﹀彿绠＄悊",
   "author": "yhzcake",
   "repository": {
     "type": "git",
@@ -14,7 +14,7 @@
   "homepage": "https://www.yhzcake.cn",
   "koishi": {
     "description": {
-      "zh": "仅自用：米游社与米哈游游戏签到、记录查询及账号管理",
+      "zh": "浠呰嚜鐢細绫虫父绀句笌绫冲搱娓告父鎴忕鍒般€佽褰曟煡璇㈠強璐﹀彿绠＄悊",
       "en": "Personal use only: HoYoLAB game check-in, records, and account management"
     },
     "service": {
