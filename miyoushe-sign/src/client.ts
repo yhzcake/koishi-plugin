@@ -35,6 +35,13 @@ function recordDs(query: string, body: string, cn: boolean) {
   return `${time},${random},${hash}`
 }
 
+function dsWs(salt: string, body: string, query: string) {
+  const time = Math.floor(Date.now() / 1000)
+  const random = String(randomInt(100001, 200001))
+  const hash = createHash('md5').update(`salt=${salt}&t=${time}&r=${random}&b=${body}&q=${query}`).digest('hex')
+  return `${time},${random},${hash}`
+}
+
 export function createClient(ctx: Context, timeout: number, interval: number) {
   let next = 0
   let queue: Promise<unknown> = Promise.resolve()
@@ -65,6 +72,23 @@ export function createClient(ctx: Context, timeout: number, interval: number) {
         headers['x-rpc-device_model'] = 'XQ-BC52'
         headers['x-rpc-device_name'] = 'Sony XQ-BC52'
         headers['x-rpc-sys_version'] = '12'
+      } else if (hostname === 'passport-api.miyoushe.com' && url.includes('/account/ma-cn-session/app/exchange')) {
+        // 换 token 的请求按官方 App 的形态发：带 DS（通行证 salt）+ App 头。
+        // 头太“寒酸”容易被当成脚本，风控就落在这个 cookie 上。
+        headers['User-Agent'] = 'okhttp/4.9.3'
+        headers['Content-Type'] = 'application/json'
+        headers['x-rpc-app_version'] = '2.11.1'
+        headers['x-rpc-client_type'] = '2'
+        headers['x-rpc-app_id'] = 'bll8iq97cem8'
+        headers['x-rpc-game_biz'] = 'bbs_cn'
+        headers['x-rpc-device_id'] = qrDeviceId
+        headers['x-rpc-device_name'] = 'Sony XQ-BC52'
+        headers['x-rpc-device_model'] = 'XQ-BC52'
+        headers['x-rpc-sdk_version'] = '2.44.0'
+        headers['x-rpc-account_version'] = '2.44.0'
+        headers['x-rpc-lifecycle_id'] = qrLifecycleId
+        headers.DS = dsWs('JwYDpKvLj6MrMqqYU6jTKF17KNO2PXoS', body ? JSON.stringify(body) : '', '')
+        headers.Connection = 'Keep-Alive'
       } else if (hostname === 'passport-api.miyoushe.com') {
         headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36'
         headers['x-rpc-device_os'] = 'Windows 10 64-bit'
